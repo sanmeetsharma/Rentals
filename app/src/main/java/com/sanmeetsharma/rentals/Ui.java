@@ -10,7 +10,6 @@ import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -34,12 +33,6 @@ final class Ui {
     void inset(View view) {
         if (Build.VERSION.SDK_INT >= 30) {
             activity.getWindow().setDecorFitsSystemWindows(false);
-            WindowInsetsController controller = activity.getWindow().getInsetsController();
-            if (controller != null) {
-                int flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(flags, flags);
-            }
             view.setOnApplyWindowInsetsListener((target, insets) -> {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 target.setPadding(bars.left, bars.top, bars.right, bars.bottom);
