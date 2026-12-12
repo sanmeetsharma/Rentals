@@ -1,6 +1,5 @@
 package com.sanmeetsharma.rentals;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
@@ -19,6 +18,9 @@ import android.widget.ArrayAdapter;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.ComponentActivity;
+import androidx.activity.OnBackPressedCallback;
+
 import org.json.JSONObject;
 
 import java.time.LocalDate;
@@ -29,7 +31,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends ComponentActivity {
     static final int TEXT = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
     static final int NUMBER = InputType.TYPE_CLASS_NUMBER;
     static final int MONEY = NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
@@ -57,6 +59,9 @@ public final class MainActivity extends Activity {
 
     private RentalScreens rental;
     private Library library;
+    private final OnBackPressedCallback backNavigation = new OnBackPressedCallback(false) {
+        @Override public void handleOnBackPressed() { back(); }
+    };
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -64,6 +69,7 @@ public final class MainActivity extends Activity {
         ui = new Ui(this);
         rental = new RentalScreens(this);
         library = new Library(this, saved);
+        getOnBackPressedDispatcher().addCallback(this, backNavigation);
         if (saved != null) {
             tab = saved.getInt("tab");
             propertyId = saved.getString("property", "");
@@ -98,11 +104,6 @@ public final class MainActivity extends Activity {
         super.onActivityResult(code, result, data);
         if (code == REQUEST_HPSEBL && result == RESULT_OK) refresh();
         else library.result(code, result, data);
-    }
-
-    @Override public void onBackPressed() {
-        if (tab != 0 || !propertyId.isEmpty()) back();
-        else super.onBackPressed();
     }
 
     private void unavailable() {
@@ -192,6 +193,7 @@ public final class MainActivity extends Activity {
     }
 
     private void frame() {
+        backNavigation.setEnabled(tab != 0 || !propertyId.isEmpty());
         LinearLayout root = ui.vertical();
         root.setBackgroundColor(Ui.BG);
         ui.inset(root);
