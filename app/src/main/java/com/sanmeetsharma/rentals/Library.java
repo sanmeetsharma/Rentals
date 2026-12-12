@@ -1,0 +1,436 @@
+package com.sanmeetsharma.rentals;
+
+import static com.sanmeetsharma.rentals.MainActivity.*;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.pdf.PdfRenderer;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.ParcelFileDescriptor;
+import android.os.ProxyFileDescriptorCallback;
+import android.os.storage.StorageManager;
+import android.provider.OpenableColumns;
+import android.provider.Settings;
+import android.text.InputType;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.Arrays;
+
+final class Library {
+    private static final int ATTACH = 311;
+    private static final int BACKUP = 312;
+    private static final int RESTORE = 313;
+    private static final int SECRET = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+    private final MainActivity app;
+
+    private String kind = "";
+    private String property = "";
+    private String unit = "";
+    private String tenant = "";
+    private String bill = "";
+    private File install;
+
+    Library(MainActivity app, Bundle saved) {
+        this.app = app;
+        if (saved == null) return;
+        kind = saved.getString("attachKind", "");
+        property = saved.getString("attachProperty", "");
+        unit = saved.getString("attachUnit", "");
+        tenant = saved.getString("attachTenant", "");
+        bill = saved.getString("attachBill", "");
+        if (saved.getBoolean("install")) install = new File(app.getCacheDir(), "updates/Rentals.apk");
+    }
+
+    void saveState(Bundle out) {
+        out.putString("attachKind", kind);
+        out.putString("attachProperty", property);
+        out.putString("attachUnit", unit);
+        out.putString("attachTenant", tenant);
+        out.putString("attachBill", bill);
+        out.putBoolean("install", install != null);
+    }
+
+    void settings() {
+        app.heading("Settings", "Backups, reminders and app updates");
+        app.section("Vault and Google Drive", "", null);
+        app.card("Export encrypted backup", "Choose Google Drive or another location", "›", this::backupPicker);
+        app.card("Restore encrypted backup", "Open a Rentals backup with its passphrase", "›", this::restorePicker);
+        app.section("Rent reminders", "", null);
+        boolean enabled = app.state.optBoolean("reminders");
+        boolean notifications = Build.VERSION.SDK_INT < 33
+                || app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        app.card("Landlord notifications", enabled && !notifications ? "Enabled in Rentals · Android permission needed"
+                : enabled ? "On · upcoming and overdue rent" : "Off", "›", () -> reminders(enabled));
+        app.card("Tenant reminders", "Open a prefilled SMS or WhatsApp message from an unpaid rent entry.", "", null);
+
+        app.section("App updates", "", null);
+        app.card("Check for update", "Installed version " + BuildConfig.VERSION_NAME, "›", this::checkUpdate);
+        app.card("GitHub release access", app.state.optString("githubToken").isEmpty() ? "Read-only token required" : "Token saved in vault",
+                "›", this::githubToken);
+    }
+
+    private void reminders(boolean enabled) {
+        new AlertDialog.Builder(app).setTitle("Landlord rent notifications")
+                .setMessage("Rentals checks for balances due within three days and for overdue rent. Android may delay background checks.")
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Turn off", (d, w) -> remindersToggle(false))
+                .setPositiveButton(enabled ? "Allow notifications" : "Turn on", (d, w) -> remindersToggle(true)).show();
+    }
+
+    private void remindersToggle(boolean enabled) {
+        try {
+            app.mutate(state -> state.put("reminders", enabled));
+            if (enabled && Build.VERSION.SDK_INT >= 33
+                    && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                app.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
+            }
+        } catch (Exception error) {
+            app.notice("Could not change reminder settings.");
+        }
+    }
+
+    private void githubToken() {
+        MainActivity.Form form = app.new Form("GitHub release access");
+        form.note("Create a fine-grained token for the private Rentals repository with Contents: Read-only. Leave the field empty to remove the saved token.");
+        EditText token = form.field("GitHub token", "", SECRET);
+        form.show("Save token", () -> {
+            String access = value(token);
+            if (!access.isEmpty() && (!access.startsWith("github_pat_") || access.length() > 255)) {
+                throw new IllegalArgumentException("Enter a fine-grained GitHub token.");
+            }
+            app.mutate(state -> state.put("githubToken", access));
+        });
+    }
+
+    private void checkUpdate() {
+        String token = app.state.optString("githubToken");
+        if (token.isEmpty()) {
+            githubToken();
+            return;
+        }
+        if (app.busy) {
+            app.notice("Please wait for the current operation.");
+            return;
+        }
+        app.busy = true;
+        app.notice("Checking GitHub for an update.");
+        IO.submit(() -> {
+            try {
+                Updates.Release release = Updates.latest(token);
+                if (release.version().equals("v" + BuildConfig.VERSION_NAME) || release.version().equals(BuildConfig.VERSION_NAME)) {
+                    finishUpdate(() -> app.notice("Rentals is up to date."));
+                } else {
+                    finishUpdate(() -> new AlertDialog.Builder(app).setTitle("Update available")
+                            .setMessage("Download and verify Rentals " + release.version() + "?")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Download", (d, w) -> downloadUpdate(release, token)).show());
+                }
+            } catch (Exception error) {
+                finishUpdate(() -> app.notice(error instanceof java.io.IOException
+                        ? "Could not check GitHub. Verify your token, connection, and release access." : "Could not read the release."));
+            }
+        });
+    }
+
+    private void downloadUpdate(Updates.Release release, String token) {
+        if (app.busy) return;
+        app.busy = true;
+        app.notice("Downloading and verifying the update.");
+        IO.submit(() -> {
+            try {
+                File apk = Updates.download(app, release, token);
+                finishUpdate(() -> {
+                    install = apk;
+                    if (app.getPackageManager().canRequestPackageInstalls()) offerInstall();
+                    else new AlertDialog.Builder(app).setTitle("Allow Rentals to install updates")
+                            .setMessage("Android needs to allow installs from Rentals. Confirm the update in the Android package installer.")
+                            .setNegativeButton("Later", null).setPositiveButton("Open settings", (d, w) ->
+                                    app.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                            Uri.parse("package:" + app.getPackageName())), REQUEST_INSTALL)).show();
+                });
+            } catch (Exception error) {
+                finishUpdate(() -> app.notice("Could not verify a newer APK signed with this app’s key."));
+            }
+        });
+    }
+
+    private void finishUpdate(Runnable result) {
+        app.runOnUiThread(() -> {
+            app.busy = false;
+            if (!app.isDestroyed() && !app.isFinishing()) result.run();
+        });
+    }
+
+    private void offerInstall() {
+        if (install != null && install.isFile()) app.launch(Updates.installer(app, install));
+    }
+
+    private void backupPicker() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "Rentals-" + Ledger.today() + ".rentals");
+        picker(intent, BACKUP);
+    }
+
+    void restorePicker() {
+        picker(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), RESTORE);
+    }
+
+    void attachmentPicker(String type, String billId) {
+        kind = type;
+        property = app.propertyId;
+        unit = app.unitId;
+        tenant = app.tenantId;
+        bill = billId;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/pdf"});
+        picker(intent, ATTACH);
+    }
+
+    private void picker(Intent intent, int request) {
+        try {
+            app.startActivityForResult(intent, request);
+        } catch (RuntimeException error) {
+            app.notice("The Android file picker is unavailable.");
+        }
+    }
+
+    void result(int request, int result, Intent data) {
+        if (request == REQUEST_INSTALL) {
+            if (app.getPackageManager().canRequestPackageInstalls()) offerInstall();
+            return;
+        }
+        if (result != Activity.RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (request == ATTACH) attach(uri, kind, property, unit, tenant, bill);
+        if (request == BACKUP || request == RESTORE) passphrase(uri, request == RESTORE);
+    }
+
+    private void passphrase(Uri uri, boolean restore) {
+        MainActivity.Form form = app.new Form(restore ? "Restore vault" : "Encrypt backup");
+        form.note(restore ? "Restoring replaces the records on this device after the backup is verified."
+                : "Use at least 12 characters. Keep the passphrase so you can restore this backup on another device.");
+        EditText passphrase = form.field("Backup passphrase", "", SECRET);
+        EditText confirm = restore ? null : form.field("Confirm passphrase", "", SECRET);
+        form.show(restore ? "Restore" : "Encrypt and save", () -> {
+            if (app.busy) throw new IllegalArgumentException("Please wait for the current operation.");
+            String phrase = passphrase.getText().toString();
+            if (phrase.length() < 12) throw new IllegalArgumentException("Use a passphrase of at least 12 characters.");
+            if (!restore && !phrase.contentEquals(confirm.getText())) throw new IllegalArgumentException("The passphrases differ.");
+            char[] password = phrase.toCharArray();
+            passphrase.getText().clear();
+            if (confirm != null) confirm.getText().clear();
+            app.background(restore ? "Vault restored." : "Encrypted backup saved.", () -> {
+                try {
+                    if (restore) {
+                        try (InputStream input = app.getContentResolver().openInputStream(uri)) {
+                            if (input == null) throw new java.io.IOException();
+                            app.vault = Vault.restoreOnDevice(app, input, password);
+                        }
+                        app.runOnUiThread(() -> {
+                            if (!app.isFinishing() && !app.isDestroyed()) app.selectTab(0);
+                        });
+                    } else {
+                        try (OutputStream output = app.getContentResolver().openOutputStream(uri, "wt")) {
+                            if (output == null) throw new java.io.IOException();
+                            app.vault.backup(output, password);
+                        }
+                    }
+                } finally {
+                    Arrays.fill(password, '\0');
+                }
+            });
+        });
+    }
+
+    private void attach(Uri uri, String target, String p, String u, String t, String b) {
+        app.background("File attached to the encrypted vault.", () -> {
+            try (InputStream source = app.getContentResolver().openInputStream(uri)) {
+                if (source == null) throw new java.io.IOException();
+                BufferedInputStream input = new BufferedInputStream(source);
+                input.mark(1024);
+                byte[] first = new byte[5];
+                new java.io.DataInputStream(input).readFully(first);
+                input.reset();
+                String mime = app.getContentResolver().getType(uri);
+                if (first[0] == '%' && first[1] == 'P' && first[2] == 'D' && first[3] == 'F' && first[4] == '-') {
+                    mime = "application/pdf";
+                } else if (mime == null || !mime.startsWith("image/")) throw new java.io.IOException();
+                app.vault.attach(filename(uri), mime, input, (state, doc) -> {
+                    JSONObject property = Ledger.require(state, "properties", p);
+                    doc.put("id", Vault.id()).put("added", Ledger.today().toString());
+                    if ("property".equals(target)) {
+                        Ledger.array(property, "documents").put(doc);
+                    } else {
+                        JSONObject unit = Ledger.require(property, "units", u);
+                        if ("bill".equals(target)) {
+                            JSONObject bill = Ledger.require(unit, "bills", b);
+                            if (bill.has("doc")) throw new IllegalArgumentException("This bill already has a file.");
+                            bill.put("doc", doc);
+                        } else if ("tenant".equals(target)) {
+                            Ledger.array(Ledger.require(unit, "tenants", t), "documents").put(doc);
+                        } else throw new IllegalArgumentException("Unknown destination.");
+                    }
+                });
+            }
+        });
+    }
+
+    private String filename(Uri uri) {
+        try (Cursor cursor = app.getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String name = cursor.getString(0);
+                if (name != null && !name.isBlank()) return name.substring(0, Math.min(180, name.length()));
+            }
+        }
+        return "Attachment";
+    }
+
+    void documentCard(JSONObject doc, String target, String bill) {
+        String added = doc.optString("added");
+        app.card(doc.optString("name"), added.isEmpty() ? "" : "Added " + date(added), "›",
+                () -> documentMenu(doc, target, bill));
+    }
+
+    void documentMenu(JSONObject doc, String target, String bill) {
+        new AlertDialog.Builder(app).setTitle(doc.optString("name")).setNegativeButton("Close", null)
+                .setPositiveButton("Preview", (d, w) -> preview(doc))
+                .setNeutralButton("Remove", (d, w) -> new AlertDialog.Builder(app).setTitle("Remove attachment?")
+                        .setMessage("This removes the file from the current vault.")
+                        .setNegativeButton("Cancel", null).setPositiveButton("Remove", (confirm, ignored) -> {
+                            try {
+                                app.vault.remove(state -> {
+                                    if ("bill".equals(target)) Ledger.require(app.unit(state), "bills", bill).remove("doc");
+                                    else Ledger.delete("tenant".equals(target) ? app.tenant(state) : app.property(state),
+                                            "documents", doc.optString("id"));
+                                }, doc.optString("blob"));
+                                app.refresh();
+                            } catch (Exception error) {
+                                app.notice("Could not remove the attachment.");
+                            }
+                        }).show()).show();
+    }
+
+    private void preview(JSONObject doc) {
+        if (app.busy) return;
+        app.busy = true;
+        IO.submit(() -> {
+            try {
+                byte[] bytes = app.vault.attachment(doc.optString("blob"));
+                if ("application/pdf".equals(doc.optString("mime"))) {
+                    finishUpdate(() -> pdfPreview(doc.optString("name"), bytes));
+                } else {
+                    BitmapFactory.Options limits = new BitmapFactory.Options();
+                    limits.inJustDecodeBounds = true;
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.length, limits);
+                    limits.inSampleSize = 1;
+                    while (Math.max(limits.outHeight, limits.outWidth) / limits.inSampleSize > 2400) limits.inSampleSize *= 2;
+                    limits.inJustDecodeBounds = false;
+                    Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, limits);
+                    Arrays.fill(bytes, (byte) 0);
+                    if (bitmap == null) throw new java.io.IOException();
+                    finishUpdate(() -> new AlertDialog.Builder(app).setTitle(doc.optString("name"))
+                            .setView(image(bitmap)).setPositiveButton("Close", null).show());
+                }
+            } catch (Exception error) {
+                finishUpdate(() -> app.notice("Could not preview this file."));
+            }
+        });
+    }
+
+    private ScrollView image(Bitmap bitmap) {
+        ImageView image = new ImageView(app);
+        image.setAdjustViewBounds(true);
+        image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        image.setImageBitmap(bitmap);
+        ScrollView scroll = new ScrollView(app);
+        scroll.addView(image, new ScrollView.LayoutParams(-1, -2));
+        return scroll;
+    }
+
+    private void pdfPreview(String title, byte[] bytes) {
+        HandlerThread thread = new HandlerThread("Encrypted PDF preview");
+        thread.start();
+        PdfRenderer renderer = null;
+        ParcelFileDescriptor descriptor = null;
+        try {
+            descriptor = app.getSystemService(StorageManager.class).openProxyFileDescriptor(
+                    ParcelFileDescriptor.MODE_READ_ONLY, new ProxyFileDescriptorCallback() {
+                        @Override public long onGetSize() { return bytes.length; }
+                        @Override public int onRead(long offset, int size, byte[] data) {
+                            int read = (int) Math.max(0, Math.min(size, bytes.length - offset));
+                            if (read > 0) System.arraycopy(bytes, (int) offset, data, 0, read);
+                            return read;
+                        }
+                        @Override public void onRelease() { Arrays.fill(bytes, (byte) 0); }
+                    }, new Handler(thread.getLooper()));
+            renderer = new PdfRenderer(descriptor);
+            pdfPage(title, renderer, thread, 0);
+        } catch (Exception error) {
+            if (renderer != null) renderer.close();
+            else if (descriptor != null) {
+                try { descriptor.close(); } catch (java.io.IOException ignored) {}
+            }
+            thread.quitSafely();
+            app.notice("Could not open this PDF. Password-protected PDFs are unavailable in the preview.");
+        }
+    }
+
+    private void pdfPage(String title, PdfRenderer renderer, HandlerThread thread, int index) {
+        Bitmap bitmap;
+        try (PdfRenderer.Page page = renderer.openPage(index)) {
+            double scale = 1700.0 / Math.max(page.getWidth(), page.getHeight());
+            bitmap = Bitmap.createBitmap(Math.max(1, (int) (page.getWidth() * scale)),
+                    Math.max(1, (int) (page.getHeight() * scale)), Bitmap.Config.ARGB_8888);
+            bitmap.eraseColor(android.graphics.Color.WHITE);
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+        } catch (Exception error) {
+            renderer.close();
+            thread.quitSafely();
+            app.notice("Could not render the PDF page.");
+            return;
+        }
+        int pages = renderer.getPageCount();
+        AlertDialog.Builder builder = new AlertDialog.Builder(app).setTitle(title + " · " + (index + 1) + "/" + pages)
+                .setView(image(bitmap)).setNegativeButton("Close", null);
+        if (index > 0) builder.setNeutralButton("Previous", null);
+        if (index + 1 < pages) builder.setPositiveButton("Next", null);
+        AlertDialog dialog = builder.create();
+        boolean[] moving = {false};
+        dialog.setOnDismissListener(ignored -> {
+            if (!moving[0]) {
+                renderer.close();
+                thread.quitSafely();
+            }
+        });
+        dialog.show();
+        if (index > 0) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
+            moving[0] = true;
+            dialog.dismiss();
+            pdfPage(title, renderer, thread, index - 1);
+        });
+        if (index + 1 < pages) dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            moving[0] = true;
+            dialog.dismiss();
+            pdfPage(title, renderer, thread, index + 1);
+        });
+    }
+}

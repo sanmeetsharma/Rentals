@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.sanmeetsharma.rentals'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'com.sanmeetsharma.rentals'
+        minSdk 28
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    buildFeatures { buildConfig true }
+
+    def releaseKey = System.getenv('RENTALS_SIGNING_STORE')
+    if (releaseKey) {
+        signingConfigs {
+            release {
+                storeFile file(releaseKey)
+                storePassword System.getenv('RENTALS_SIGNING_PASSWORD')
+                keyAlias 'rentals'
+                keyPassword System.getenv('RENTALS_SIGNING_PASSWORD')
+            }
+        }
+        buildTypes.release.signingConfig = signingConfigs.release
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.17.0'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}
