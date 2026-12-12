@@ -16,6 +16,8 @@ Download **Rentals.apk** from the [latest private release](https://github.com/sa
 
 ## Encryption and Google Drive
 
+Rentals locks when you leave the app and automatically prompts for authentication when you reopen it. Use your enrolled fingerprint or your Android screen-lock PIN, pattern, or password. If the device has no screen lock, set one in Android Settings first.
+
 Records and attachments use AES-256-GCM. A wrapping key in Android Keystore protects the device copy of the vault key. The app blocks screenshots on its screens and disables Android app backups for the vault.
 
 Use **Settings → Export encrypted backup** and choose Google Drive from the Android file picker. The backup contains encrypted records and attachments and requires the backup passphrase to restore. Drive must be available in the file picker. The app uses a manual backup and restore workflow. Imported originals stay wherever you selected them from.

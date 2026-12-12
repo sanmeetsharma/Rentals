@@ -18,7 +18,6 @@ import android.widget.ArrayAdapter;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 
 import org.json.JSONObject;
@@ -31,7 +30,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public final class MainActivity extends ComponentActivity {
+public final class MainActivity extends SecureActivity {
     static final int TEXT = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
     static final int NUMBER = InputType.TYPE_CLASS_NUMBER;
     static final int MONEY = NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL;
@@ -49,7 +48,6 @@ public final class MainActivity extends ComponentActivity {
 
     Vault vault;
     JSONObject state;
-    Ui ui;
     LinearLayout body;
     int tab;
     String propertyId = "";
@@ -60,13 +58,14 @@ public final class MainActivity extends ComponentActivity {
     private RentalScreens rental;
     private Library library;
     private final OnBackPressedCallback backNavigation = new OnBackPressedCallback(false) {
-        @Override public void handleOnBackPressed() { back(); }
+        @Override public void handleOnBackPressed() {
+            if (canAccess()) back();
+            else finish();
+        }
     };
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        ui = new Ui(this);
         rental = new RentalScreens(this);
         library = new Library(this, saved);
         getOnBackPressedDispatcher().addCallback(this, backNavigation);
@@ -78,8 +77,11 @@ public final class MainActivity extends ComponentActivity {
         } else if (getIntent().getBooleanExtra("rent", false)) {
             tab = 2;
         }
+    }
+
+    @Override void contentUnlocked() {
         try {
-            vault = Vault.open(this);
+            if (vault == null) vault = Vault.open(this);
             refresh();
         } catch (Exception error) {
             unavailable();
@@ -88,7 +90,7 @@ public final class MainActivity extends ComponentActivity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent.getBooleanExtra("rent", false)) selectTab(2);
+        if (intent.getBooleanExtra("rent", false)) afterUnlock(() -> selectTab(2));
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -100,8 +102,7 @@ public final class MainActivity extends ComponentActivity {
         library.saveState(out);
     }
 
-    @Override protected void onActivityResult(int code, int result, Intent data) {
-        super.onActivityResult(code, result, data);
+    @Override void unlockedActivityResult(int code, int result, Intent data) {
         if (code == REQUEST_HPSEBL && result == RESULT_OK) refresh();
         else library.result(code, result, data);
     }
@@ -122,6 +123,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     void refresh() {
+        if (!canAccess()) return;
         try {
             state = vault.read();
             RentReminderJob.sync(this, state.optBoolean("reminders"));
@@ -137,7 +139,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     void selectTab(int selected) {
-        if (vault == null) return;
+        if (!canAccess() || vault == null) return;
         tab = selected;
         propertyId = "";
         unitId = "";
@@ -177,6 +179,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void render() {
+        if (!canAccess()) return;
         frame();
         switch (tab) {
             case 0 -> overview();
@@ -245,7 +248,7 @@ public final class MainActivity extends ComponentActivity {
             ui.weight(nav, item);
         }
         root.addView(nav);
-        setContentView(root);
+        showPrivateContent(root);
     }
 
     private void overview() {
@@ -358,7 +361,7 @@ public final class MainActivity extends ComponentActivity {
             dialog.setPositiveButton("Record payment", (d, w) -> recordPayment(charge))
                     .setNeutralButton("Remind tenant", (d, w) -> remind(charge));
         }
-        dialog.show();
+        showPrivateDialog(dialog);
     }
 
     private void recordPayment(Ledger.Charge charge) {
@@ -393,12 +396,12 @@ public final class MainActivity extends ComponentActivity {
         String message = "Hello " + charge.tenant().optString("name") + ", a reminder that "
                 + Ledger.money(charge.balance()) + " in rent for " + charge.month().format(MONTH)
                 + " is due on " + date(charge.due().toString()) + ". Thank you.";
-        new AlertDialog.Builder(this).setTitle("Send rent reminder").setMessage(message)
+        showPrivateDialog(new AlertDialog.Builder(this).setTitle("Send rent reminder").setMessage(message)
                 .setPositiveButton("WhatsApp", (d, w) -> launch(new Intent(Intent.ACTION_VIEW,
                         Uri.parse("https://wa.me/" + number.replace("+", "")).buildUpon()
                                 .appendQueryParameter("text", message).build())))
                 .setNeutralButton("SMS", (d, w) -> launch(new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + number))
-                        .putExtra("sms_body", message))).setNegativeButton("Cancel", null).show();
+                        .putExtra("sms_body", message))).setNegativeButton("Cancel", null));
     }
 
     void heading(String title, String subtitle) {
@@ -487,11 +490,12 @@ public final class MainActivity extends ComponentActivity {
             final boolean done = success;
             runOnUiThread(() -> {
                 busy = false;
-                if (isDestroyed() || isFinishing()) return;
-                if (done) {
-                    if (!completed.isEmpty()) notice(completed);
-                    refresh();
-                } else notice("Could not complete the operation. Check the file, passphrase, and connection.");
+                afterUnlock(() -> {
+                    if (done) {
+                        if (!completed.isEmpty()) notice(completed);
+                        refresh();
+                    } else notice("Could not complete the operation. Check the file, passphrase, and connection.");
+                });
             });
         });
     }
@@ -560,7 +564,7 @@ public final class MainActivity extends ComponentActivity {
                 }
             }));
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-            dialog.show();
+            showPrivateDialog(dialog);
         }
     }
 

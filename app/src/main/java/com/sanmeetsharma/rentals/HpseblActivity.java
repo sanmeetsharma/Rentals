@@ -1,12 +1,9 @@
 package com.sanmeetsharma.rentals;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.pdf.PdfDocument;
 import android.net.Uri;
-import android.os.Bundle;
-import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -30,22 +27,19 @@ import java.util.concurrent.ExecutorService;
 
 import javax.net.ssl.HttpsURLConnection;
 
-public final class HpseblActivity extends Activity {
+public final class HpseblActivity extends SecureActivity {
     static final String BILL_URL = "https://app.hpseb.in/BillViewApp/";
     static final String HISTORY_URL = "https://cportal.amihpseb.co.in/Forms/Pages/ConsumerLogin";
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private WebView web;
-    private Ui ui;
     private String propertyId;
     private String unitId;
     private boolean saving;
     private boolean ready;
 
-    @Override public void onCreate(Bundle saved) {
-        super.onCreate(saved);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    @Override void contentUnlocked() {
+        if (web != null) return;
         WebView.enableSlowWholeDocumentDraw();
-        ui = new Ui(this);
         propertyId = getIntent().getStringExtra("property");
         unitId = getIntent().getStringExtra("unit");
         String consumer = getIntent().getStringExtra("consumer");
@@ -91,7 +85,7 @@ public final class HpseblActivity extends Activity {
                 return;
             }
             String cookies = CookieManager.getInstance().getCookie(address);
-            saveDialog(() -> download(address, cookies));
+            afterUnlock(() -> saveDialog(() -> download(address, cookies)));
         });
         root.addView(web, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         LinearLayout bottom = ui.vertical();
@@ -105,7 +99,7 @@ public final class HpseblActivity extends Activity {
             saveDialog(null, true);
         }));
         root.addView(bottom);
-        setContentView(root);
+        showPrivateContent(root);
         web.postUrl(BILL_URL, ("conID=" + consumer + "&submit=Search").getBytes(StandardCharsets.US_ASCII));
     }
 
@@ -144,7 +138,7 @@ public final class HpseblActivity extends Activity {
             dialog.dismiss();
             save(billMonth, selected);
         }));
-        dialog.show();
+        showPrivateDialog(dialog);
     }
 
     private void save(YearMonth month, Source source) {

@@ -138,11 +138,11 @@ final class RentalScreens {
         if (tenant.optString("end").isEmpty() || LocalDate.parse(tenant.optString("end")).isAfter(Ledger.today())) {
             app.card("End tenancy", "Save a move-out date and keep the rent history.", "›", () -> endTenant(tenant));
         }
-        app.section("Tenant ID", "＋ Attach", () -> new AlertDialog.Builder(app)
+        app.section("Tenant ID", "＋ Attach", () -> app.showPrivateDialog(new AlertDialog.Builder(app)
                 .setTitle("Attach tenant ID")
                 .setMessage("Use a masked Aadhaar copy or another ID the tenant has agreed to share. Cover the full Aadhaar number and QR code before attaching.")
                 .setPositiveButton("Choose file", (d, w) -> app.library().attachmentPicker("tenant", ""))
-                .setNegativeButton("Cancel", null).show());
+                .setNegativeButton("Cancel", null)));
         List<JSONObject> documents = Ledger.rows(tenant, "documents");
         if (documents.isEmpty()) app.empty("No ID attached", "Add a masked Aadhaar photo or another proof of identity.");
         for (JSONObject document : documents) app.library().documentCard(document, "tenant", "");
@@ -302,7 +302,7 @@ final class RentalScreens {
                 .setNegativeButton("Close", null).setNeutralButton("Edit details", (d, w) -> editBill(bill));
         if (doc == null) dialog.setPositiveButton("Attach file", (d, w) -> app.library().attachmentPicker("bill", bill.optString("id")));
         else dialog.setPositiveButton("View file", (d, w) -> app.library().documentMenu(doc, "bill", bill.optString("id")));
-        dialog.show();
+        app.showPrivateDialog(dialog);
     }
 
     private void editBill(JSONObject bill) {
@@ -325,9 +325,9 @@ final class RentalScreens {
                 id[0] = record.optString("id");
             });
             if (bill == null) {
-                new AlertDialog.Builder(app).setTitle("Bill saved").setMessage("Attach the bill PDF or photo?")
+                app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Bill saved").setMessage("Attach the bill PDF or photo?")
                         .setPositiveButton("Attach file", (d, w) -> app.library().attachmentPicker("bill", id[0]))
-                        .setNegativeButton("Later", null).show();
+                        .setNegativeButton("Later", null));
             }
         });
     }

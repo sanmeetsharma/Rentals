@@ -89,11 +89,11 @@ final class Library {
     }
 
     private void reminders(boolean enabled) {
-        new AlertDialog.Builder(app).setTitle("Landlord rent notifications")
+        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Landlord rent notifications")
                 .setMessage("Rentals checks for balances due within three days and for overdue rent. Android may delay background checks.")
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Turn off", (d, w) -> remindersToggle(false))
-                .setPositiveButton(enabled ? "Allow notifications" : "Turn on", (d, w) -> remindersToggle(true)).show();
+                .setPositiveButton(enabled ? "Allow notifications" : "Turn on", (d, w) -> remindersToggle(true)));
     }
 
     private void remindersToggle(boolean enabled) {
@@ -139,10 +139,10 @@ final class Library {
                 if (release.version().equals("v" + BuildConfig.VERSION_NAME) || release.version().equals(BuildConfig.VERSION_NAME)) {
                     finishUpdate(() -> app.notice("Rentals is up to date."));
                 } else {
-                    finishUpdate(() -> new AlertDialog.Builder(app).setTitle("Update available")
+                    finishUpdate(() -> app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Update available")
                             .setMessage("Download and verify Rentals " + release.version() + "?")
                             .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Download", (d, w) -> downloadUpdate(release, token)).show());
+                            .setPositiveButton("Download", (d, w) -> downloadUpdate(release, token))));
                 }
             } catch (Exception error) {
                 finishUpdate(() -> app.notice(error instanceof java.io.IOException
@@ -161,11 +161,11 @@ final class Library {
                 finishUpdate(() -> {
                     install = apk;
                     if (app.getPackageManager().canRequestPackageInstalls()) offerInstall();
-                    else new AlertDialog.Builder(app).setTitle("Allow Rentals to install updates")
+                    else app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Allow Rentals to install updates")
                             .setMessage("Android needs to allow installs from Rentals. Confirm the update in the Android package installer.")
                             .setNegativeButton("Later", null).setPositiveButton("Open settings", (d, w) ->
                                     app.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                            Uri.parse("package:" + app.getPackageName())), REQUEST_INSTALL)).show();
+                                            Uri.parse("package:" + app.getPackageName())), REQUEST_INSTALL)));
                 });
             } catch (Exception error) {
                 finishUpdate(() -> app.notice("Could not verify a newer APK signed with this app’s key."));
@@ -176,7 +176,7 @@ final class Library {
     private void finishUpdate(Runnable result) {
         app.runOnUiThread(() -> {
             app.busy = false;
-            if (!app.isDestroyed() && !app.isFinishing()) result.run();
+            app.afterUnlock(result);
         });
     }
 
@@ -245,9 +245,7 @@ final class Library {
                             if (input == null) throw new java.io.IOException();
                             app.vault = Vault.restoreOnDevice(app, input, password);
                         }
-                        app.runOnUiThread(() -> {
-                            if (!app.isFinishing() && !app.isDestroyed()) app.selectTab(0);
-                        });
+                        app.runOnUiThread(() -> app.afterUnlock(() -> app.selectTab(0)));
                     } else {
                         try (OutputStream output = app.getContentResolver().openOutputStream(uri, "wt")) {
                             if (output == null) throw new java.io.IOException();
@@ -311,9 +309,9 @@ final class Library {
     }
 
     void documentMenu(JSONObject doc, String target, String bill) {
-        new AlertDialog.Builder(app).setTitle(doc.optString("name")).setNegativeButton("Close", null)
+        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle(doc.optString("name")).setNegativeButton("Close", null)
                 .setPositiveButton("Preview", (d, w) -> preview(doc))
-                .setNeutralButton("Remove", (d, w) -> new AlertDialog.Builder(app).setTitle("Remove attachment?")
+                .setNeutralButton("Remove", (d, w) -> app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Remove attachment?")
                         .setMessage("This removes the file from the current vault.")
                         .setNegativeButton("Cancel", null).setPositiveButton("Remove", (confirm, ignored) -> {
                             try {
@@ -326,7 +324,7 @@ final class Library {
                             } catch (Exception error) {
                                 app.notice("Could not remove the attachment.");
                             }
-                        }).show()).show();
+                        }))));
     }
 
     private void preview(JSONObject doc) {
@@ -347,8 +345,8 @@ final class Library {
                     Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, limits);
                     Arrays.fill(bytes, (byte) 0);
                     if (bitmap == null) throw new java.io.IOException();
-                    finishUpdate(() -> new AlertDialog.Builder(app).setTitle(doc.optString("name"))
-                            .setView(image(bitmap)).setPositiveButton("Close", null).show());
+                    finishUpdate(() -> app.showPrivateDialog(new AlertDialog.Builder(app).setTitle(doc.optString("name"))
+                            .setView(image(bitmap)).setPositiveButton("Close", null)));
                 }
             } catch (Exception error) {
                 finishUpdate(() -> app.notice("Could not preview this file."));
@@ -421,7 +419,7 @@ final class Library {
                 thread.quitSafely();
             }
         });
-        dialog.show();
+        app.showPrivateDialog(dialog);
         if (index > 0) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
             moving[0] = true;
             dialog.dismiss();
