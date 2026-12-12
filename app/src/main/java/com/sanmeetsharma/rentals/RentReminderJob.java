@@ -1,5 +1,6 @@
 package com.sanmeetsharma.rentals;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -11,13 +12,15 @@ import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
 
 import java.time.LocalDate;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
-final public class RentReminderJob extends JobService {
+public final class RentReminderJob extends JobService {
     private static final int ID = 401;
     private static final String CHANNEL = "rent_due";
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
@@ -56,6 +59,8 @@ final public class RentReminderJob extends JobService {
     }
 
     private void notifyIfDue() throws Exception {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled()) return;
         Vault.open(this).update(state -> {

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$JavaHome)
+param([Parameter(Mandatory)][string]$JavaHome, [switch]$Offline)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -51,7 +51,9 @@ if (-not (Test-Path -LiteralPath $env:RENTALS_SIGNING_STORE) -or -not (Test-Path
 }
 try {
     $env:RENTALS_SIGNING_PASSWORD = [System.Net.NetworkCredential]::new('', (Import-Clixml -LiteralPath $secret)).Password
-    & .\gradlew.bat :app:assembleRelease
+    $gradle = @(':app:assembleRelease')
+    if ($Offline) { $gradle += '--offline' }
+    & .\gradlew.bat @gradle
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
 } finally {
     Remove-Item Env:RENTALS_SIGNING_PASSWORD -ErrorAction SilentlyContinue
