@@ -41,8 +41,9 @@ jobs:
         run: |
           set -euo pipefail
           image="system-images;android-$ANDROID_API;google_apis;x86_64"
-          sdkmanager --install emulator "$image"
-          printf 'no\n' | avdmanager create avd --name rentals --package "$image" --device pixel
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$tools/sdkmanager" --install emulator "$image"
+          printf 'no\n' | "$tools/avdmanager" create avd --name rentals --package "$image" --device pixel
           sudo setfacl -m "u:$USER:rw" /dev/kvm
           "$ANDROID_HOME/emulator/emulator" -avd rentals -no-window -no-audio -no-boot-anim \
             -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
