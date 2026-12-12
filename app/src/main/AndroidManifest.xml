@@ -21,7 +21,7 @@
         <activity android:name=".HpseblActivity" android:exported="false" />
         <service android:name=".RentReminderJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
-        <provider android:name="androidx.core.content.FileProvider"
+        <provider android:name=".UpdateFileProvider"
             android:authorities="${applicationId}.updates"
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS"
