@@ -42,6 +42,7 @@ jobs:
           set -euo pipefail
           image="system-images;android-$ANDROID_API;google_apis;x86_64"
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
           "$tools/sdkmanager" --install emulator "$image"
           printf 'no\n' | "$tools/avdmanager" create avd --name rentals --package "$image" --device pixel
           sudo setfacl -m "u:$USER:rw" /dev/kvm
