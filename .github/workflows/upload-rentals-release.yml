@@ -1,0 +1,22 @@
+name: Upload verified Rentals 0.2.0 APK
+on:
+  push:
+    branches: [release-asset-v0.2.0]
+permissions:
+  contents: write
+jobs:
+  upload:
+    if: github.repository == 'sanmeetsharma/Rentals'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Upload the verified APK to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/releases/480167569" --jq '.draft and .tag_name == "v0.2.0" and .target_commitish == "5b9f634da5f7eb7ef43f8d56cc8299fabe9f7147"' | grep -x true
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/release-upload/Rentals.apk?ref=$GITHUB_SHA" > Rentals.apk
+          printf '%s  %s\n' a72a9c720ac229579d2a1cfb20584dedb78aebd3be628eaf8c77b82b222cff36 Rentals.apk | sha256sum -c -
+          gh release upload v0.2.0 Rentals.apk --repo "$GITHUB_REPOSITORY"
