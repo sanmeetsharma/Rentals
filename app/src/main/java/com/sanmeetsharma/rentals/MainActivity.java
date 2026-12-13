@@ -10,6 +10,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -53,14 +54,18 @@ public final class MainActivity extends SecureActivity {
     String propertyId = "";
     String unitId = "";
     String tenantId = "";
+    String billId = "";
+    boolean editingTenant;
     boolean busy;
 
     private RentalScreens rental;
     private Library library;
+    private DriveSyncUi driveSync;
+    private ScrollView pageScroll;
     private final OnBackPressedCallback backNavigation = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() {
-            if (canAccess()) back();
-            else finish();
+            if (!canAccess() || (tab == 0 && propertyId.isEmpty())) finish();
+            else back();
         }
     };
 
@@ -68,15 +73,30 @@ public final class MainActivity extends SecureActivity {
         super.onCreate(saved);
         rental = new RentalScreens(this);
         library = new Library(this, saved);
+        driveSync = new DriveSyncUi(this);
         getOnBackPressedDispatcher().addCallback(this, backNavigation);
         if (saved != null) {
             tab = saved.getInt("tab");
             propertyId = saved.getString("property", "");
             unitId = saved.getString("unit", "");
             tenantId = saved.getString("tenant", "");
+            billId = saved.getString("bill", "");
+            editingTenant = saved.getBoolean("editingTenant");
         } else if (getIntent().getBooleanExtra("rent", false)) {
             tab = 2;
         }
+    }
+
+    @Override boolean closesSession() { return true; }
+
+    @Override void contentForegrounded() {
+        if (state != null) rental.electricity.refresh("");
+        driveSync.foreground();
+    }
+
+    @Override protected void onStop() {
+        driveSync.stopped();
+        super.onStop();
     }
 
     @Override void contentUnlocked() {
@@ -99,11 +119,17 @@ public final class MainActivity extends SecureActivity {
         out.putString("property", propertyId);
         out.putString("unit", unitId);
         out.putString("tenant", tenantId);
+        out.putString("bill", billId);
+        out.putBoolean("editingTenant", editingTenant);
         library.saveState(out);
     }
 
     @Override void unlockedActivityResult(int code, int result, Intent data) {
-        if (code == REQUEST_HPSEBL && result == RESULT_OK) refresh();
+        if (driveSync.result(code, result, data)) return;
+        if (code == REQUEST_HPSEBL && result == RESULT_OK) {
+            refresh();
+            driveSync.changed();
+        }
         else library.result(code, result, data);
     }
 
@@ -125,9 +151,12 @@ public final class MainActivity extends SecureActivity {
     void refresh() {
         if (!canAccess()) return;
         try {
+            int position = pageScroll == null ? 0 : pageScroll.getScrollY();
             state = vault.read();
             RentReminderJob.sync(this, state.optBoolean("reminders"));
-            render();
+            render(false);
+            ScrollView scroll = pageScroll;
+            scroll.post(() -> scroll.scrollTo(0, position));
         } catch (Exception error) {
             unavailable();
         }
@@ -136,6 +165,7 @@ public final class MainActivity extends SecureActivity {
     void mutate(Vault.Change change) throws Exception {
         vault.update(change);
         refresh();
+        driveSync.changed();
     }
 
     void selectTab(int selected) {
@@ -144,7 +174,10 @@ public final class MainActivity extends SecureActivity {
         propertyId = "";
         unitId = "";
         tenantId = "";
-        refresh();
+        billId = "";
+        editingTenant = false;
+        if (state == null) refresh();
+        else render();
     }
 
     void property(String id) {
@@ -152,40 +185,73 @@ public final class MainActivity extends SecureActivity {
         propertyId = id;
         unitId = "";
         tenantId = "";
+        billId = "";
+        editingTenant = false;
         render();
     }
 
     void unit(String id) {
         unitId = id;
         tenantId = "";
+        billId = "";
+        editingTenant = false;
         render();
     }
 
     void tenant(String id) {
+        if (editingTenant) hideKeyboard();
         tenantId = id;
+        billId = "";
+        editingTenant = false;
+        render();
+    }
+
+    void editTenant() {
+        editingTenant = true;
+        render();
+    }
+
+    void cancelTenantEdit() { back(); }
+
+    void bill(String id) {
+        billId = id;
         render();
     }
 
     JSONObject property(JSONObject root) { return Ledger.require(root, "properties", propertyId); }
     JSONObject unit(JSONObject root) { return Ledger.require(property(root), "units", unitId); }
     JSONObject tenant(JSONObject root) { return Ledger.require(unit(root), "tenants", tenantId); }
+    JSONObject bill(JSONObject root) { return Ledger.require(unit(root), "bills", billId); }
 
     private void back() {
-        if (!tenantId.isEmpty()) tenantId = "";
+        if (editingTenant) {
+            editingTenant = false;
+            hideKeyboard();
+        } else if (!billId.isEmpty()) billId = "";
+        else if (!tenantId.isEmpty()) tenantId = "";
         else if (!unitId.isEmpty()) unitId = "";
         else if (!propertyId.isEmpty()) propertyId = "";
         else tab = 0;
         render();
     }
 
-    private void render() {
+    private void hideKeyboard() {
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(body.getWindowToken(), 0);
+    }
+
+    private void render() { render(true); }
+
+    private void render(boolean animate) {
         if (!canAccess()) return;
+        repairRoute();
         frame();
         switch (tab) {
             case 0 -> overview();
             case 1 -> {
                 if (propertyId.isEmpty()) rental.properties();
                 else if (unitId.isEmpty()) rental.property();
+                else if (editingTenant) rental.editTenant(tenantId.isEmpty() ? null : tenant(state));
+                else if (!billId.isEmpty()) rental.electricity.bill();
                 else if (tenantId.isEmpty()) rental.unit();
                 else rental.tenant();
             }
@@ -193,10 +259,46 @@ public final class MainActivity extends SecureActivity {
             case 3 -> library.settings();
             default -> overview();
         }
+        if (animate) ui.enter(body);
+    }
+
+    void electricityRefreshed() {
+        if (!canAccess() || state == null || vault == null) return;
+        if (!unitId.isEmpty() && tenantId.isEmpty() && !editingTenant) refresh();
+    }
+
+    void recordsChanged() { driveSync.changed(); }
+
+    void driveSyncRefreshed(boolean changed) {
+        if (!canAccess() || vault == null) return;
+        if (!editingTenant && (changed || tab == 3)) refresh();
+        else {
+            try {
+                state = vault.read();
+            } catch (Exception error) {
+                unavailable();
+            }
+        }
+        if (changed) rental.electricity.refresh("");
+    }
+
+    private void repairRoute() {
+        JSONObject property = Ledger.find(state, "properties", propertyId);
+        JSONObject unit = Ledger.find(property, "units", unitId);
+        if (property == null) propertyId = "";
+        if (unit == null) {
+            unitId = "";
+            editingTenant = false;
+        }
+        if (Ledger.find(unit, "tenants", tenantId) == null) {
+            if (!tenantId.isEmpty()) editingTenant = false;
+            tenantId = "";
+        }
+        if (Ledger.find(unit, "bills", billId) == null) billId = "";
     }
 
     private void frame() {
-        backNavigation.setEnabled(tab != 0 || !propertyId.isEmpty());
+        backNavigation.setEnabled(true);
         LinearLayout root = ui.vertical();
         root.setBackgroundColor(Ui.BG);
         ui.inset(root);
@@ -212,13 +314,10 @@ public final class MainActivity extends SecureActivity {
         }
         TextView name = ui.text("Rentals", 21, Ui.INK, true);
         ui.weight(toolbar, name);
-        TextView vaultBadge = ui.text("Encrypted vault", 12, Ui.GREEN, true);
-        vaultBadge.setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
-        ui.fill(vaultBadge, Ui.SOFT, 20, Color.TRANSPARENT);
-        toolbar.addView(vaultBadge);
         root.addView(toolbar);
 
         ScrollView scroll = new ScrollView(this);
+        pageScroll = scroll;
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         scroll.setVerticalScrollBarEnabled(false);
@@ -247,7 +346,7 @@ public final class MainActivity extends SecureActivity {
             ui.click(item, i == tab ? Ui.SOFT : Ui.CARD, 14, Color.TRANSPARENT, () -> selectTab(index));
             ui.weight(nav, item);
         }
-        root.addView(nav);
+        if (!editingTenant) root.addView(nav);
         showPrivateContent(root);
     }
 
@@ -263,12 +362,17 @@ public final class MainActivity extends SecureActivity {
             for (JSONObject unit : Ledger.rows(property, "units")) {
                 units++;
                 if (Ledger.current(unit, today) != null) occupied++;
+                for (JSONObject tenant : Ledger.rows(unit, "tenants")) {
+                    for (JSONObject payment : Ledger.rows(tenant, "payments")) {
+                        String received = payment.optString("date", payment.optString("month"));
+                        if (received.startsWith(month.toString())) collected += payment.optLong("amount");
+                    }
+                }
             }
         }
         for (Ledger.Charge charge : charges) {
             if (charge.month().equals(month)) {
                 monthly += charge.rent();
-                collected += charge.paid();
             }
             if (!charge.due().isAfter(today) && charge.balance() > 0) {
                 due += charge.balance();
@@ -352,37 +456,37 @@ public final class MainActivity extends SecureActivity {
                 + "\n\nRent " + Ledger.money(charge.rent()) + "   ·   Received " + Ledger.money(charge.paid())
                 + "\nBalance " + Ledger.money(charge.balance()));
         for (JSONObject payment : Ledger.rows(charge.tenant(), "payments")) {
-            if (!charge.month().toString().equals(payment.optString("month"))) continue;
-            form.note(Ledger.money(payment.optLong("amount")) + " · " + date(payment.optString("date"))
-                    + (payment.optString("notes").isEmpty() ? "" : "\n" + payment.optString("notes")));
+            for (JSONObject allocation : Ledger.allocations(payment)) {
+                if (!charge.month().toString().equals(allocation.optString("month"))) continue;
+                form.note(Ledger.money(allocation.optLong("amount")) + " · " + date(payment.optString("date"))
+                        + (payment.optString("notes").isEmpty() ? "" : "\n" + payment.optString("notes")));
+            }
         }
         AlertDialog.Builder dialog = form.builder().setNegativeButton("Close", null);
         if (charge.balance() > 0) {
-            dialog.setPositiveButton("Record payment", (d, w) -> recordPayment(charge))
-                    .setNeutralButton("Remind tenant", (d, w) -> remind(charge));
+            dialog.setNeutralButton("Remind tenant", (d, w) -> remind(charge));
         }
+        dialog.setPositiveButton("Record payment", (d, w) -> recordPayment(charge.property(), charge.unit(),
+                charge.tenant(), charge.month(), charge.balance()));
         showPrivateDialog(dialog);
     }
 
-    private void recordPayment(Ledger.Charge charge) {
-        Form form = new Form("Record payment");
-        EditText amount = form.field("Amount received (₹)", Ledger.amountInput(charge.balance()), MONEY);
-        EditText date = form.field("Received on (YYYY-MM-DD)", Ledger.today().toString(), TEXT);
+    void recordPayment(JSONObject property, JSONObject unit, JSONObject tenant, YearMonth month, long balance) {
+        Form form = new Form("Record rent payment");
+        EditText amount = form.field("Amount received (₹)", balance > 0 ? Ledger.amountInput(balance) : "", MONEY);
+        EditText date = form.dateField("Received on", Ledger.today().toString(), false);
+        EditText start = form.field("Apply from month (YYYY-MM), optional", month == null ? "" : month.toString(), TEXT);
+        form.note("Leave the month blank to cover the oldest balance first. Any extra is applied to later months as advance rent.");
         EditText notes = form.field("Notes or payment reference", "", NOTES);
         form.show("Save payment", () -> {
             long paid = Ledger.paise(value(amount));
             LocalDate received = parseDate(value(date));
-            if (received.isAfter(Ledger.today())) throw new IllegalArgumentException("Payment date cannot be in the future.");
+            YearMonth startingMonth = value(start).isEmpty() ? null : parseMonth(value(start));
             mutate(root -> {
-                JSONObject p = Ledger.require(root, "properties", charge.property().optString("id"));
-                JSONObject u = Ledger.require(p, "units", charge.unit().optString("id"));
-                JSONObject t = Ledger.require(u, "tenants", charge.tenant().optString("id"));
-                Ledger.Charge current = Ledger.charge(p, u, t, charge.month());
-                if (current == null || paid > current.balance()) {
-                    throw new IllegalArgumentException("Amount exceeds this month’s outstanding rent.");
-                }
-                Ledger.create(t, "payments").put("month", charge.month().toString()).put("amount", paid)
-                        .put("date", received.toString()).put("notes", value(notes));
+                JSONObject p = Ledger.require(root, "properties", property.optString("id"));
+                JSONObject u = Ledger.require(p, "units", unit.optString("id"));
+                JSONObject t = Ledger.require(u, "tenants", tenant.optString("id"));
+                Ledger.recordPayment(t, received, startingMonth, paid, value(notes), Ledger.today());
             });
         });
     }
@@ -405,7 +509,14 @@ public final class MainActivity extends SecureActivity {
     }
 
     void heading(String title, String subtitle) {
-        body.addView(ui.text(title, 33, Ui.INK, true));
+        heading(title, subtitle, "", null);
+    }
+
+    void heading(String title, String subtitle, String action, Runnable callback) {
+        LinearLayout row = ui.horizontal();
+        ui.weight(row, ui.text(title, 32, Ui.INK, true));
+        if (callback != null) row.addView(ui.button(action, false, callback));
+        body.addView(row);
         if (!subtitle.isEmpty()) {
             ui.gap(body, 5);
             body.addView(ui.text(subtitle, 14, Ui.MUTED, false));
@@ -438,6 +549,10 @@ public final class MainActivity extends SecureActivity {
     void empty(String title, String details) { card(title, details, "", null); }
 
     void card(String title, String subtitle, String right, Runnable callback) {
+        card(title, subtitle, right, callback, "", null);
+    }
+
+    void card(String title, String subtitle, String right, Runnable callback, String action, Runnable onAction) {
         LinearLayout row = ui.horizontal();
         row.setPadding(ui.dp(14), ui.dp(13), ui.dp(14), ui.dp(13));
         LinearLayout copy = ui.vertical();
@@ -454,6 +569,7 @@ public final class MainActivity extends SecureActivity {
         }
         if (callback == null) ui.fill(row, Ui.CARD, 15, Ui.LINE);
         else ui.click(row, Ui.CARD, 15, Ui.LINE, callback);
+        if (onAction != null) row.addView(ui.button(action, false, onAction));
         body.addView(row);
         ui.gap(body, 8);
     }
@@ -469,6 +585,9 @@ public final class MainActivity extends SecureActivity {
     }
 
     Library library() { return library; }
+    DriveSyncUi driveSync() { return driveSync; }
+
+    static String monthLabel(String month) { return YearMonth.parse(month).format(MONTH); }
 
     interface Submit { void run() throws Exception; }
     interface Work { void run() throws Exception; }
@@ -494,6 +613,7 @@ public final class MainActivity extends SecureActivity {
                     if (done) {
                         if (!completed.isEmpty()) notice(completed);
                         refresh();
+                        driveSync.changed();
                     } else notice("Could not complete the operation. Check the file, passphrase, and connection.");
                 });
             });
@@ -528,6 +648,24 @@ public final class MainActivity extends SecureActivity {
             return field;
         }
 
+        EditText dateField(String label, String initial, boolean optional) {
+            EditText field = field(label, initial, TEXT);
+            field.setFocusable(false);
+            field.setOnClickListener(view -> {
+                LocalDate selected = value(field).isEmpty() ? Ledger.today() : parseDate(value(field));
+                var picker = new android.app.DatePickerDialog(MainActivity.this,
+                        (calendar, year, month, day) -> field.setText(LocalDate.of(year, month + 1, day).toString()),
+                        selected.getYear(), selected.getMonthValue() - 1, selected.getDayOfMonth());
+                picker.getDatePicker().setMinDate(LocalDate.of(1900, 1, 1)
+                        .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli());
+                picker.getDatePicker().setMaxDate(LocalDate.of(2100, 12, 31)
+                        .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli());
+                if (optional) picker.setButton(AlertDialog.BUTTON_NEUTRAL, "Clear", (dialog, which) -> field.setText(""));
+                showPrivateDialog(picker);
+            });
+            return field;
+        }
+
         Spinner choices(String label, String[] values, String current) {
             label(label);
             Spinner spinner = new Spinner(MainActivity.this);
@@ -551,20 +689,35 @@ public final class MainActivity extends SecureActivity {
 
         AlertDialog.Builder builder() { return new AlertDialog.Builder(MainActivity.this).setTitle(title).setView(scroll); }
 
+        void showPage(String save, Runnable cancel, Submit submit) {
+            scroll.removeView(fields);
+            fields.setPadding(0, 0, 0, 0);
+            body.addView(fields);
+            action(save, () -> submit(submit));
+            body.addView(ui.button("Cancel", false, cancel));
+            body.setFocusableInTouchMode(true);
+            body.requestFocus();
+        }
+
         void show(String save, Submit submit) {
             AlertDialog dialog = builder().setNegativeButton("Cancel", null).setPositiveButton(save, null).create();
             dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-                try {
-                    submit.run();
-                    dialog.dismiss();
-                } catch (IllegalArgumentException error) {
-                    notice(error.getMessage());
-                } catch (Exception error) {
-                    notice("Could not save the record.");
-                }
+                if (submit(submit)) dialog.dismiss();
             }));
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             showPrivateDialog(dialog);
+        }
+
+        private boolean submit(Submit submit) {
+            try {
+                submit.run();
+                return true;
+            } catch (IllegalArgumentException error) {
+                notice(error.getMessage());
+            } catch (Exception error) {
+                notice("Could not save the record.");
+            }
+            return false;
         }
     }
 
@@ -574,6 +727,15 @@ public final class MainActivity extends SecureActivity {
         String value = value(field);
         if (value.isEmpty()) throw new IllegalArgumentException("Enter " + label + ".");
         return value;
+    }
+
+    static void checkEdit(JSONObject shown, JSONObject stored, String... fields) {
+        if (shown == null) return;
+        for (String field : fields) {
+            if (!java.util.Objects.equals(shown.opt(field), stored.opt(field))) {
+                throw new IllegalArgumentException("This record changed since you opened it. Close and reopen the editor.");
+            }
+        }
     }
 
     static String date(String value) { return value.isEmpty() ? "" : LocalDate.parse(value).format(DATE); }

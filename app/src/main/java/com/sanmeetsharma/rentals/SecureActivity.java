@@ -3,6 +3,7 @@ package com.sanmeetsharma.rentals;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
@@ -20,7 +21,7 @@ import java.util.List;
 abstract class SecureActivity extends ComponentActivity {
     // Android starts the new screen before stopping the old one during in-app navigation.
     private static int startedScreens;
-    private static boolean sessionUnlocked;
+    private static final UnlockSession SESSION = new UnlockSession();
 
     private final ArrayDeque<Runnable> deferredUi = new ArrayDeque<>();
     private final ArrayList<Bundle> deferredResults = new ArrayList<>();
@@ -32,6 +33,7 @@ abstract class SecureActivity extends ComponentActivity {
     private boolean visible;
     private boolean resumed;
     private boolean automaticPromptAttempted;
+    private boolean notifyForeground;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -47,11 +49,12 @@ abstract class SecureActivity extends ComponentActivity {
     @Override protected void onStart() {
         super.onStart();
         started = true;
-        startedScreens++;
-        if (sessionUnlocked && deviceUnlock.isConfigured()) {
+        notifyForeground = true;
+        if (startedScreens++ == 0) SESSION.foreground(SystemClock.elapsedRealtime());
+        if (SESSION.unlocked() && deviceUnlock.isConfigured()) {
             showProtectedContent();
         } else {
-            sessionUnlocked = false;
+            SESSION.lock();
             showLockScreen();
         }
     }
@@ -60,6 +63,7 @@ abstract class SecureActivity extends ComponentActivity {
         super.onPostResume();
         resumed = true;
         deliverDeferredUi();
+        notifyForeground();
         promptOnOpening();
     }
 
@@ -75,10 +79,11 @@ abstract class SecureActivity extends ComponentActivity {
 
     @Override protected void onStop() {
         started = false;
+        if (isFinishing() && closesSession()) SESSION.lock();
         if (--startedScreens == 0 && !isChangingConfigurations()) {
-            sessionUnlocked = false;
-            if (!deviceUnlock.inProgress()) automaticPromptAttempted = false;
+            SESSION.background(SystemClock.elapsedRealtime());
         }
+        automaticPromptAttempted = false;
         if (visible) {
             visible = false;
             dialogs.removeIf(dialog -> !dialog.isShowing());
@@ -89,6 +94,7 @@ abstract class SecureActivity extends ComponentActivity {
     }
 
     @Override protected void onDestroy() {
+        if (closesSession() && !isChangingConfigurations() && (isFinishing() || startedScreens == 0)) SESSION.lock();
         deviceUnlock.close();
         for (AlertDialog dialog : dialogs) dialog.dismiss();
         deferredUi.clear();
@@ -115,7 +121,7 @@ abstract class SecureActivity extends ComponentActivity {
         deliverDeferredUi();
     }
 
-    final boolean canAccess() { return started && visible && sessionUnlocked; }
+    final boolean canAccess() { return started && visible && SESSION.unlocked(); }
 
     final void afterUnlock(Runnable action) {
         if (isFinishing() || isDestroyed()) return;
@@ -125,7 +131,7 @@ abstract class SecureActivity extends ComponentActivity {
 
     final void deviceAuthenticated() {
         if (isFinishing() || isDestroyed() || !deviceUnlock.isConfigured()) return;
-        sessionUnlocked = true;
+        SESSION.unlock();
         if (started) showProtectedContent();
     }
 
@@ -150,14 +156,22 @@ abstract class SecureActivity extends ComponentActivity {
 
     private void showProtectedContent() {
         visible = true;
-        if (protectedContent != null) setContentView(protectedContent);
-        contentUnlocked();
+        if (protectedContent != null && protectedContent.getParent() == null) setContentView(protectedContent);
+        if (protectedContent == null) contentUnlocked();
         if (isFinishing()) return;
         dialogs.removeIf(dialog -> dialog.getWindow() == null
                 || dialog.getWindow().peekDecorView() == null
                 || !dialog.getWindow().peekDecorView().isAttachedToWindow());
         for (AlertDialog dialog : dialogs) dialog.show();
         deliverDeferredUi();
+        notifyForeground();
+    }
+
+    private void notifyForeground() {
+        if (notifyForeground && canAccess() && resumed && !isFinishing()) {
+            notifyForeground = false;
+            contentForegrounded();
+        }
     }
 
     private void promptOnOpening() {
@@ -212,6 +226,10 @@ abstract class SecureActivity extends ComponentActivity {
     }
 
     abstract void contentUnlocked();
+
+    boolean closesSession() { return false; }
+
+    void contentForegrounded() {}
 
     void unlockedActivityResult(int request, int result, Intent data) {}
 }

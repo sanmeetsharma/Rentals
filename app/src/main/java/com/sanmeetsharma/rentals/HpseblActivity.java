@@ -153,9 +153,13 @@ public final class HpseblActivity extends SecureActivity {
                 Vault.open(this).attach("HPSEBL " + month + ".pdf", "application/pdf", new ByteArrayInputStream(pdf),
                         (state, doc) -> {
                             JSONObject unit = Ledger.require(Ledger.require(state, "properties", propertyId), "units", unitId);
-                            Ledger.create(unit, "bills").put("month", month.toString())
-                                    .put("consumer", getIntent().getStringExtra("consumer"))
-                                    .put("doc", doc);
+                            String consumer = getIntent().getStringExtra("consumer");
+                            JSONObject bill = Electricity.matchingBill(unit, consumer, month.toString(), "");
+                            if (bill == null) {
+                                bill = Ledger.create(unit, "bills").put("month", month.toString()).put("consumer", consumer);
+                            }
+                            if (bill.has("doc")) throw new IOException("This bill already has a file.");
+                            bill.put("doc", doc);
                         });
                 ok = true;
             } catch (Exception ignored) {

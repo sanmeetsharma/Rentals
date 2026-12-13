@@ -3,10 +3,10 @@ package com.sanmeetsharma.rentals;
 import static com.sanmeetsharma.rentals.MainActivity.*;
 
 import android.app.AlertDialog;
-import android.content.Intent;
-import android.net.Uri;
+import android.graphics.Color;
 import android.widget.EditText;
 import android.widget.Spinner;
+import android.widget.LinearLayout;
 
 import org.json.JSONObject;
 
@@ -18,39 +18,87 @@ import java.util.List;
 final class RentalScreens {
     private static final String[] TYPES = {"Single room", "Multi-room", "Shop", "Apartment", "Other"};
     private final MainActivity app;
+    final ElectricityScreens electricity;
 
-    RentalScreens(MainActivity app) { this.app = app; }
+    RentalScreens(MainActivity app) {
+        this.app = app;
+        electricity = new ElectricityScreens(app);
+    }
 
     void properties() {
-        app.heading("Properties", "Manage buildings, rooms and shops");
+        app.heading("Properties", "", "Add property", () -> editProperty(null));
         List<JSONObject> properties = Ledger.rows(app.state, "properties");
-        app.action("＋ Add property", () -> editProperty(null));
         if (properties.isEmpty()) app.empty("No properties yet", "Add an address and create the rentals it contains.");
         for (JSONObject property : properties) {
             int count = Ledger.rows(property, "units").size();
-            String detail = property.optString("address");
-            app.card(property.optString("name"), detail.isEmpty() ? count + " rentals" : detail,
-                    "›", () -> app.property(property.optString("id")));
+            String address = property.optString("address");
+            int floors = Ledger.rows(property, "floors").size();
+            String detail = (address.isEmpty() ? "" : address + "\n") + count + " rentals · " + floors + " floors";
+            app.card(property.optString("name"), detail, "", () -> app.property(property.optString("id")),
+                    "Edit", () -> editProperty(property));
         }
     }
 
     void property() {
         JSONObject property = app.property(app.state);
-        app.heading(property.optString("name"), property.optString("address"));
-        app.card("Property details", property.optString("notes"), "Edit", () -> editProperty(property));
-        app.section("Rentals", "＋ Add", () -> editUnit(null));
+        app.heading(property.optString("name"), property.optString("address"), "Edit", () -> editProperty(property));
+        app.info(property.optString("notes"));
+        app.section("Floors", "Add floor", () -> editFloor(null));
         List<JSONObject> units = Ledger.rows(property, "units");
-        if (units.isEmpty()) app.empty("No rentals yet", "Add a room, multi-room rental, apartment, or shop.");
-        for (JSONObject unit : units) {
-            JSONObject tenant = Ledger.current(unit, Ledger.today());
-            String occupancy = tenant == null ? "Vacant" : tenant.optString("name");
-            app.card(unit.optString("name"), unit.optString("type") + " · " + occupancy,
-                    "›", () -> app.unit(unit.optString("id")));
+        List<JSONObject> floors = Ledger.rows(property, "floors");
+        if (floors.isEmpty()) app.info("Add a floor to organise the rentals in this property.");
+        for (JSONObject floor : floors) {
+            String id = floor.optString("id");
+            app.section(floor.optString("name"), "Edit", () -> editFloor(floor));
+            boolean any = false;
+            for (JSONObject unit : units) {
+                if (!id.equals(unit.optString("floor"))) continue;
+                rentalCard(unit);
+                any = true;
+            }
+            if (!any) app.info("No rentals on this floor.");
+            app.body.addView(app.ui.button("Add rental here", false, () -> editUnit(null, id)));
         }
-        app.section("Property documents", "＋ Attach", () -> app.library().attachmentPicker("property", ""));
+        app.section(floors.isEmpty() ? "Rentals" : "Unassigned rentals", "Add rental", () -> editUnit(null, ""));
+        boolean unassigned = false;
+        for (JSONObject unit : units) {
+            if (Ledger.find(property, "floors", unit.optString("floor")) != null) continue;
+            rentalCard(unit);
+            unassigned = true;
+        }
+        if (!unassigned) app.info(floors.isEmpty() ? "No rentals yet." : "Every rental is assigned to a floor.");
+        app.section("Property documents", "Attach", () -> app.library().attachmentPicker("property", ""));
         List<JSONObject> documents = Ledger.rows(property, "documents");
-        if (documents.isEmpty()) app.empty("No documents", "Attach a PDF or photo from this device or Google Drive.");
+        if (documents.isEmpty()) app.info("No documents attached.");
         for (JSONObject document : documents) app.library().documentCard(document, "property", "");
+    }
+
+    private void rentalCard(JSONObject unit) {
+        JSONObject tenant = Ledger.current(unit, Ledger.today());
+        String occupancy = tenant == null ? "Vacant" : tenant.optString("name");
+        app.card(unit.optString("name"), unit.optString("type") + " · " + occupancy, "›",
+                () -> app.unit(unit.optString("id")));
+    }
+
+    private void editFloor(JSONObject existing) {
+        MainActivity.Form form = app.new Form(existing == null ? "Add floor" : "Edit floor");
+        EditText name = form.field("Floor name or number", field(existing, "name"), TEXT);
+        form.show("Save floor", () -> {
+            String title = required(name, "a floor name");
+            String id = field(existing, "id");
+            app.mutate(root -> {
+                JSONObject property = app.property(root);
+                for (JSONObject floor : Ledger.rows(property, "floors")) {
+                    if (!id.equals(floor.optString("id")) && title.equalsIgnoreCase(floor.optString("name"))) {
+                        throw new IllegalArgumentException("A floor with that name already exists.");
+                    }
+                }
+                JSONObject floor = existing == null ? Ledger.create(property, "floors")
+                        : Ledger.require(property, "floors", id);
+                checkEdit(existing, floor, "name");
+                floor.put("name", title);
+            });
+        });
     }
 
     void editProperty(JSONObject existing) {
@@ -64,45 +112,71 @@ final class RentalScreens {
             app.mutate(root -> {
                 JSONObject property = existing == null ? Ledger.create(root, "properties")
                         : Ledger.require(root, "properties", id[0]);
+                checkEdit(existing, property, "name", "address", "notes");
                 property.put("name", title).put("address", value(address)).put("notes", value(notes));
                 id[0] = property.optString("id");
             });
-            app.property(id[0]);
+            if (existing == null) app.property(id[0]);
         });
     }
 
     void unit() {
         JSONObject unit = app.unit(app.state);
-        JSONObject current = Ledger.current(unit, Ledger.today());
-        String count = unit.optInt("rooms") > 1 ? " · " + unit.optInt("rooms") + " rooms" : "";
-        app.heading(unit.optString("name"), unit.optString("type") + count);
-        app.card("Rental details", unit.optString("notes"), "Edit", () -> editUnit(unit));
-        app.section("Current tenant", current == null ? "＋ Add" : "", current == null ? () -> editTenant(null) : null);
-        if (current == null) app.empty("Vacant", "Add a tenancy with its start date, rent and contact details.");
-        else {
-            Ledger.Charge charge = Ledger.charge(app.property(app.state), unit, current, YearMonth.from(Ledger.today()));
-            app.card(current.optString("name"), "Since " + date(current.optString("start")),
-                    Ledger.money(charge.rent()) + "/mo", () -> app.tenant(current.optString("id")));
-        }
+        JSONObject property = app.property(app.state);
+        LocalDate today = Ledger.today();
+        JSONObject current = Ledger.current(unit, today);
+        JSONObject floor = Ledger.find(property, "floors", unit.optString("floor"));
+        String subtitle = unit.optString("type");
+        if (unit.optInt("rooms") > 1) subtitle += " · " + unit.optInt("rooms") + " rooms";
+        if (floor != null) subtitle += " · " + floor.optString("name");
+        app.heading(unit.optString("name"), subtitle, "Edit", () -> editUnit(unit, unit.optString("floor")));
+
+        long rent = current == null ? unit.optLong("askingRent")
+                : Ledger.charge(property, unit, current, YearMonth.from(today)).rent();
+        LinearLayout rentSummary = app.ui.vertical();
+        rentSummary.setPadding(app.ui.dp(20), app.ui.dp(18), app.ui.dp(20), app.ui.dp(18));
+        app.ui.fill(rentSummary, Ui.GREEN, 21, Color.TRANSPARENT);
+        rentSummary.addView(app.ui.text(current == null ? "Asking rent" : "Monthly rent", 14, 0xffdcebe0, true));
+        app.ui.gap(rentSummary, 7);
+        rentSummary.addView(app.ui.text(rent > 0 ? Ledger.money(rent) : "Rent unrecorded", 32, Color.WHITE, true));
+        app.body.addView(rentSummary);
+
+        app.section("Tenant", "", null);
+        if (current == null) app.card("Vacant", "", "", null, "Add tenant", app::editTenant);
+        else app.card(current.optString("name"), "Since " + date(current.optString("start")), "",
+                () -> app.tenant(current.optString("id")), "View more", () -> app.tenant(current.optString("id")));
+
+        electricity.unit(unit);
+
         List<JSONObject> history = Ledger.rows(unit, "tenants");
         history.sort(Comparator.comparing((JSONObject tenant) -> tenant.optString("start")).reversed());
-        app.section("Tenancy history", "", null);
-        boolean any = false;
+        history.removeIf(tenant -> current != null && current.optString("id").equals(tenant.optString("id")));
+        if (!history.isEmpty()) app.section("Tenancy history", "", null);
         for (JSONObject tenant : history) {
-            if (current != null && current.optString("id").equals(tenant.optString("id"))) continue;
-            any = true;
             app.card(tenant.optString("name"), period(tenant), "›", () -> app.tenant(tenant.optString("id")));
         }
-        if (!any) app.empty("No other tenancies", "Past and future tenancies appear here.");
-        electricity(unit);
+        app.info(unit.optString("notes"));
     }
 
-    private void editUnit(JSONObject existing) {
+    private void editUnit(JSONObject existing, String floorId) {
         MainActivity.Form form = app.new Form(existing == null ? "Add rental" : "Edit rental");
         EditText name = form.field("Rental name or number", field(existing, "name"), TEXT);
         Spinner types = form.choices("Rental type", TYPES, field(existing, "type"));
         EditText rooms = form.field("Rooms (for multi-room rentals)", existing == null ? "2"
                 : Integer.toString(Math.max(2, existing.optInt("rooms", 2))), NUMBER);
+        List<JSONObject> floors = Ledger.rows(app.property(app.state), "floors");
+        String[] floorNames = new String[floors.size() + 1];
+        floorNames[0] = "Unassigned";
+        int selectedFloor = 0;
+        for (int i = 0; i < floors.size(); i++) {
+            JSONObject floor = floors.get(i);
+            floorNames[i + 1] = floor.optString("name");
+            if (floorId.equals(floor.optString("id"))) selectedFloor = i + 1;
+        }
+        Spinner floorChoice = form.choices("Floor", floorNames, "");
+        floorChoice.setSelection(selectedFloor);
+        EditText askingRent = form.field("Asking rent (₹), optional", existing != null && existing.has("askingRent")
+                ? Ledger.amountInput(existing.optLong("askingRent")) : "", MONEY);
         EditText consumer = form.field("HPSEBL consumer ID", field(existing, "consumer"), NUMBER);
         EditText notes = form.field("Notes", field(existing, "notes"), NOTES);
         form.show("Save rental", () -> {
@@ -113,15 +187,24 @@ final class RentalScreens {
             if (!consumerId.isEmpty() && !consumerId.matches("[0-9]{1,24}")) {
                 throw new IllegalArgumentException("Enter a valid numeric consumer ID.");
             }
+            int floorIndex = floorChoice.getSelectedItemPosition();
+            String floor = floorIndex > 0 ? floors.get(floorIndex - 1).optString("id") : "";
+            long asking = value(askingRent).isEmpty() ? 0 : Ledger.paise(value(askingRent));
             String[] id = {field(existing, "id")};
             app.mutate(root -> {
                 JSONObject property = app.property(root);
+                if (!floor.isEmpty()) Ledger.require(property, "floors", floor);
                 JSONObject unit = existing == null ? Ledger.create(property, "units") : Ledger.require(property, "units", id[0]);
-                unit.put("name", title).put("type", type).put("rooms", count)
+                checkEdit(existing, unit, "name", "type", "rooms", "consumer", "notes", "floor", "askingRent");
+                if (!consumerId.equals(unit.optString("consumer"))) unit.remove("electricityStatus");
+                unit.put("name", title).put("type", type).put("rooms", count).put("floor", floor)
                         .put("consumer", consumerId).put("notes", value(notes));
+                if (asking == 0) unit.remove("askingRent");
+                else unit.put("askingRent", asking);
                 id[0] = unit.optString("id");
             });
-            app.unit(id[0]);
+            if (existing == null) app.unit(id[0]);
+            if (!consumerId.isEmpty() && !consumerId.equals(field(existing, "consumer"))) electricity.refresh(consumerId);
         });
     }
 
@@ -129,60 +212,111 @@ final class RentalScreens {
         JSONObject tenant = app.tenant(app.state);
         JSONObject unit = app.unit(app.state);
         JSONObject property = app.property(app.state);
-        app.heading(tenant.optString("name"), property.optString("name") + " · " + unit.optString("name"));
-        String details = period(tenant) + "\n" + tenant.optInt("household", 1) + " people";
-        if (!tenant.optString("occupation").isEmpty()) details += " · " + tenant.optString("occupation");
-        if (!tenant.optString("phone").isEmpty()) details += "\n" + tenant.optString("phone");
-        if (!tenant.optString("notes").isEmpty()) details += "\n" + tenant.optString("notes");
-        app.card("Tenancy details", details, "Edit", () -> editTenant(tenant));
-        if (tenant.optString("end").isEmpty() || LocalDate.parse(tenant.optString("end")).isAfter(Ledger.today())) {
-            app.card("End tenancy", "Save a move-out date and keep the rent history.", "›", () -> endTenant(tenant));
-        }
-        app.section("Tenant ID", "＋ Attach", () -> app.showPrivateDialog(new AlertDialog.Builder(app)
-                .setTitle("Attach tenant ID")
-                .setMessage("Use a masked Aadhaar copy or another ID the tenant has agreed to share. Cover the full Aadhaar number and QR code before attaching.")
-                .setPositiveButton("Choose file", (d, w) -> app.library().attachmentPicker("tenant", ""))
-                .setNegativeButton("Cancel", null)));
-        List<JSONObject> documents = Ledger.rows(tenant, "documents");
-        if (documents.isEmpty()) app.empty("No ID attached", "Add a masked Aadhaar photo or another proof of identity.");
-        for (JSONObject document : documents) app.library().documentCard(document, "tenant", "");
-
-        app.section("Rent changes", "＋ Add", () -> changeRent(tenant));
-        List<JSONObject> rates = Ledger.rows(tenant, "rates");
-        for (int i = rates.size() - 1; i >= 0; i--) {
-            JSONObject rate = rates.get(i);
-            app.card(Ledger.money(rate.optLong("amount")) + " per month", "From " + rate.optString("month")
-                    + (rate.optString("recorded").isEmpty() ? "" : " · Recorded " + date(rate.optString("recorded"))), "", null);
+        app.heading(tenant.optString("name"), property.optString("name") + " · " + unit.optString("name"),
+                "Edit", app::editTenant);
+        String end = tenant.optString("end");
+        String household = Integer.toString(tenant.optInt("household", 1));
+        String details = "Mobile  " + display(tenant.optString("phone"))
+                + "\nOccupation  " + display(tenant.optString("occupation"))
+                + "\nHousehold  " + household + (household.equals("1") ? " person" : " people")
+                + "\nMove-in  " + date(tenant.optString("start"))
+                + "\nMove-out  " + (end.isEmpty() ? "Open-ended" : date(end))
+                + "\nRent due  Day " + tenant.optInt("dueDay", 1) + " each month";
+        app.empty("Tenant details", details);
+        if (!tenant.optString("notes").isEmpty()) app.empty("Notes", tenant.optString("notes"));
+        if (end.isEmpty() || LocalDate.parse(end).isAfter(Ledger.today())) {
+            app.card("End tenancy", "", "", null, "Set date", () -> endTenant(tenant));
         }
 
-        app.section("Monthly rent and payments", "Find month", () -> findMonth(property, unit, tenant));
-        YearMonth month = YearMonth.from(Ledger.today());
-        LocalDate start = LocalDate.parse(tenant.optString("start"));
-        YearMonth first = YearMonth.from(start);
-        if (!tenant.optString("end").isEmpty()) {
-            YearMonth last = YearMonth.from(LocalDate.parse(tenant.optString("end")));
+        app.section("Rent payments", "Record payment", () -> app.recordPayment(property, unit, tenant, null, 0));
+        long outstanding = Ledger.outstanding(tenant, Ledger.today());
+        List<JSONObject> receipts = Ledger.rows(tenant, "payments");
+        receipts.sort(Comparator.comparing((JSONObject payment) -> payment.optString("date")).reversed());
+        long advanceCredit = 0;
+        long futureRent = 0;
+        YearMonth thisMonth = YearMonth.from(Ledger.today());
+        for (JSONObject receipt : receipts) {
+            advanceCredit += Ledger.credit(receipt);
+            for (JSONObject allocation : Ledger.allocations(receipt)) {
+                if (YearMonth.parse(allocation.optString("month")).isAfter(thisMonth)) {
+                    futureRent += allocation.optLong("amount");
+                }
+            }
+        }
+        app.empty(Ledger.money(outstanding) + " outstanding",
+                Ledger.money(futureRent) + " applied to future months"
+                        + (advanceCredit > 0 ? " · " + Ledger.money(advanceCredit) + " unallocated credit" : ""));
+        for (JSONObject receipt : receipts) {
+            String received = receipt.optString("date");
+            app.card(Ledger.money(receipt.optLong("amount")), received.isEmpty() ? "Payment received" : date(received),
+                    "View", () -> receiptDetails(receipt));
+        }
+
+        app.section("Monthly rent", "Find month", () -> findMonth(property, unit, tenant));
+        YearMonth first = YearMonth.from(LocalDate.parse(tenant.optString("start")));
+        YearMonth month = thisMonth;
+        if (!end.isEmpty()) {
+            YearMonth last = YearMonth.from(LocalDate.parse(end));
             if (last.isBefore(month)) month = last;
         }
         if (month.isBefore(first)) month = first;
         for (int i = 0; i < 12 && !month.isBefore(first); i++, month = month.minusMonths(1)) {
             app.chargeCard(Ledger.charge(property, unit, tenant, month));
         }
+
+        app.section("Tenant ID", "Attach", () -> app.showPrivateDialog(new AlertDialog.Builder(app)
+                .setTitle("Attach tenant ID")
+                .setMessage("Use a masked Aadhaar copy or another ID the tenant has agreed to share. Cover the full Aadhaar number and QR code before attaching.")
+                .setPositiveButton("Choose file", (d, w) -> app.library().attachmentPicker("tenant", ""))
+                .setNegativeButton("Cancel", null)));
+        List<JSONObject> documents = Ledger.rows(tenant, "documents");
+        if (documents.isEmpty()) app.info("No ID attached.");
+        for (JSONObject document : documents) app.library().documentCard(document, "tenant", "");
+
+        app.section("Rent changes", "Change rent", () -> changeRent());
+        List<JSONObject> rates = Ledger.rows(tenant, "rates");
+        rates.sort(Comparator.comparing((JSONObject rate) -> rate.optString("month")).reversed());
+        for (JSONObject rate : rates) {
+            app.empty(Ledger.money(rate.optLong("amount")) + " per month", "From " + monthLabel(rate.optString("month"))
+                    + (rate.optString("recorded").isEmpty() ? "" : " · Recorded " + date(rate.optString("recorded"))));
+        }
     }
 
-    private void editTenant(JSONObject existing) {
-        MainActivity.Form form = app.new Form(existing == null ? "Add tenancy" : "Edit tenancy");
+    private void receiptDetails(JSONObject receipt) {
+        MainActivity.Form form = app.new Form("Rent payment");
+        String received = receipt.optString("date");
+        form.note(Ledger.money(receipt.optLong("amount")) + (received.isEmpty() ? "" : " received on " + date(received)));
+        for (JSONObject allocation : Ledger.allocations(receipt)) {
+            YearMonth month = YearMonth.parse(allocation.optString("month"));
+            String kind = "";
+            if (!received.isEmpty()) {
+                YearMonth paymentMonth = YearMonth.from(LocalDate.parse(received));
+                if (month.isBefore(paymentMonth)) kind = " · Arrears";
+                if (month.isAfter(paymentMonth)) kind = " · Advance";
+            }
+            form.note(monthLabel(month.toString()) + "  " + Ledger.money(allocation.optLong("amount")) + kind);
+        }
+        if (Ledger.credit(receipt) > 0) form.note(Ledger.money(Ledger.credit(receipt)) + " unallocated credit");
+        if (!receipt.optString("notes").isEmpty()) form.note(receipt.optString("notes"));
+        app.showPrivateDialog(form.builder().setPositiveButton("Close", null));
+    }
+
+    void editTenant(JSONObject existing) {
+        String title = existing == null ? "Add tenant" : "Edit tenant";
+        app.heading(title, app.unit(app.state).optString("name"));
+        MainActivity.Form form = app.new Form(title);
         EditText name = form.field("Tenant name", field(existing, "name"), TEXT);
         EditText phone = form.field("Mobile with country code", field(existing, "phone"), PHONE);
         EditText occupation = form.field("Occupation", field(existing, "occupation"), TEXT);
         EditText household = form.field("People in household", existing == null ? "1" : Integer.toString(existing.optInt("household", 1)), NUMBER);
-        EditText start = form.field("Start (YYYY-MM-DD)", existing == null ? Ledger.today().toString() : field(existing, "start"), TEXT);
-        if (existing != null) start.setEnabled(false);
-        EditText end = form.field("End (YYYY-MM-DD), if known", field(existing, "end"), TEXT);
-        EditText rent = existing == null ? form.field("Monthly rent (₹)", "", MONEY) : null;
+        EditText start = form.dateField("Move-in date", existing == null ? Ledger.today().toString() : field(existing, "start"), false);
+        EditText end = form.dateField("Move-out date (optional)", field(existing, "end"), true);
+        long asking = app.unit(app.state).optLong("askingRent");
+        EditText rent = existing == null ? form.field("Monthly rent (₹)", asking > 0 ? Ledger.amountInput(asking) : "", MONEY) : null;
         EditText due = form.field("Rent due day (1–31)", existing == null ? "1" : Integer.toString(existing.optInt("dueDay", 1)), NUMBER);
         EditText notes = form.field("Tenancy notes", field(existing, "notes"), NOTES);
-        form.show("Save tenancy", () -> {
-            String title = required(name, "the tenant’s name");
+        form.showPage("Save tenant", app::cancelTenantEdit, () -> {
+            String nameValue = required(name, "the tenant’s name");
             String mobile = phone(value(phone));
             int people = integer(household, 1, 500, "a household size");
             LocalDate begin = parseDate(value(start));
@@ -195,13 +329,21 @@ final class RentalScreens {
                 Ledger.validateTenancy(unit, id[0], begin, finish);
                 JSONObject tenant = existing == null ? Ledger.create(unit, "tenants")
                         : Ledger.require(unit, "tenants", id[0]);
-                guardEnd(tenant, finish);
-                tenant.put("name", title).put("phone", mobile).put("occupation", value(occupation))
+                checkEdit(existing, tenant, "name", "phone", "occupation", "household", "start", "end", "dueDay", "notes");
+                guardDates(tenant, begin, finish);
+                tenant.put("name", nameValue).put("phone", mobile).put("occupation", value(occupation))
                         .put("household", people).put("start", begin.toString())
                         .put("end", finish == null ? "" : finish.toString()).put("dueDay", dueDay).put("notes", value(notes));
+                YearMonth first = YearMonth.from(begin);
                 if (existing == null) {
-                    Ledger.create(tenant, "rates").put("month", YearMonth.from(begin).toString()).put("amount", paise)
+                    Ledger.create(tenant, "rates").put("month", first.toString()).put("amount", paise)
                             .put("recorded", Ledger.today().toString());
+                } else {
+                    JSONObject earliest = Ledger.rows(tenant, "rates").stream()
+                            .min(Comparator.comparing(rate -> rate.optString("month"))).orElse(null);
+                    if (earliest != null && first.isBefore(YearMonth.parse(earliest.optString("month")))) {
+                        earliest.put("month", first.toString());
+                    }
                 }
                 id[0] = tenant.optString("id");
             });
@@ -211,30 +353,34 @@ final class RentalScreens {
 
     private void endTenant(JSONObject tenant) {
         MainActivity.Form form = app.new Form("End tenancy");
-        EditText end = form.field("Last day (YYYY-MM-DD)", Ledger.today().toString(), TEXT);
+        EditText end = form.dateField("Last day", Ledger.today().toString(), false);
         form.show("Save move-out", () -> {
             LocalDate date = parseDate(value(end));
             app.mutate(root -> {
-                LocalDate start = LocalDate.parse(tenant.optString("start"));
-                Ledger.validateTenancy(app.unit(root), tenant.optString("id"), start, date);
                 JSONObject current = app.tenant(root);
-                guardEnd(current, date);
+                checkEdit(tenant, current, "start", "end");
+                LocalDate start = LocalDate.parse(current.optString("start"));
+                Ledger.validateTenancy(app.unit(root), current.optString("id"), start, date);
+                guardDates(current, start, date);
                 current.put("end", date.toString());
             });
         });
     }
 
-    private static void guardEnd(JSONObject tenant, LocalDate end) {
-        if (end == null) return;
-        YearMonth last = YearMonth.from(end);
+    private static void guardDates(JSONObject tenant, LocalDate start, LocalDate end) {
+        YearMonth first = YearMonth.from(start);
+        YearMonth last = end == null ? null : YearMonth.from(end);
         for (JSONObject payment : Ledger.rows(tenant, "payments")) {
-            if (YearMonth.parse(payment.optString("month")).isAfter(last)) {
-                throw new IllegalArgumentException("The end date would exclude a month with a recorded payment.");
+            for (JSONObject allocation : Ledger.allocations(payment)) {
+                YearMonth paid = YearMonth.parse(allocation.optString("month"));
+                if (paid.isBefore(first) || (last != null && paid.isAfter(last))) {
+                    throw new IllegalArgumentException("These dates would exclude a month with a recorded payment.");
+                }
             }
         }
     }
 
-    private void changeRent(JSONObject tenant) {
+    private void changeRent() {
         MainActivity.Form form = app.new Form("Change monthly rent");
         EditText month = form.field("Effective month (YYYY-MM)", YearMonth.from(Ledger.today()).plusMonths(1).toString(), TEXT);
         EditText amount = form.field("New monthly rent (₹)", "", MONEY);
@@ -247,14 +393,16 @@ final class RentalScreens {
                     throw new IllegalArgumentException("Choose a month within the tenancy.");
                 }
                 YearMonth next = null;
-                for (JSONObject rate : Ledger.rows(tenant, "rates")) {
+                for (JSONObject rate : Ledger.rows(current, "rates")) {
                     YearMonth from = YearMonth.parse(rate.optString("month"));
                     if (from.isAfter(effective) && (next == null || from.isBefore(next))) next = from;
                 }
                 for (JSONObject payment : Ledger.rows(current, "payments")) {
-                    YearMonth paid = YearMonth.parse(payment.optString("month"));
-                    if (!paid.isBefore(effective) && (next == null || paid.isBefore(next))) {
-                        throw new IllegalArgumentException("Choose a month after the payments already recorded for this rent period.");
+                    for (JSONObject allocation : Ledger.allocations(payment)) {
+                        YearMonth paid = YearMonth.parse(allocation.optString("month"));
+                        if (!paid.isBefore(effective) && (next == null || paid.isBefore(next))) {
+                            throw new IllegalArgumentException("Choose a month after the payments already recorded for this rent period.");
+                        }
                     }
                 }
                 Ledger.create(current, "rates").put("month", effective.toString()).put("amount", paise)
@@ -273,64 +421,7 @@ final class RentalScreens {
         });
     }
 
-    private void electricity(JSONObject unit) {
-        app.section("Electricity bills", "＋ Add", () -> editBill(null));
-        String consumer = unit.optString("consumer");
-        if (consumer.isEmpty()) app.info("Add the HPSEBL consumer ID in Rental details.");
-        else {
-            app.card("Look up latest HPSEBL bill", "Consumer ID " + consumer, "›", () ->
-                    app.startActivityForResult(new Intent(app, HpseblActivity.class)
-                            .putExtra("consumer", consumer).putExtra("property", app.propertyId)
-                            .putExtra("unit", app.unitId), REQUEST_HPSEBL));
-            app.card("HPSEBL bill history", "Open the official consumer portal", "›",
-                    () -> app.launch(new Intent(Intent.ACTION_VIEW, Uri.parse(HpseblActivity.HISTORY_URL))));
-        }
-        List<JSONObject> bills = Ledger.rows(unit, "bills");
-        bills.sort(Comparator.comparing((JSONObject bill) -> bill.optString("month")).reversed());
-        if (bills.isEmpty()) app.empty("No saved bills", "Save a bill from HPSEBL or attach a downloaded PDF.");
-        for (int i = 0; i < bills.size(); i++) {
-            JSONObject bill = bills.get(i);
-            String title = bill.optString("month") + (i == 0 ? " · Latest saved" : "");
-            String amount = bill.has("amount") ? Ledger.money(bill.optLong("amount")) : "Amount unrecorded";
-            app.card(title, amount, bill.has("doc") ? "View" : "›", () -> billActions(bill));
-        }
-    }
-
-    private void billActions(JSONObject bill) {
-        JSONObject doc = bill.optJSONObject("doc");
-        AlertDialog.Builder dialog = new AlertDialog.Builder(app).setTitle("Electricity bill · " + bill.optString("month"))
-                .setNegativeButton("Close", null).setNeutralButton("Edit details", (d, w) -> editBill(bill));
-        if (doc == null) dialog.setPositiveButton("Attach file", (d, w) -> app.library().attachmentPicker("bill", bill.optString("id")));
-        else dialog.setPositiveButton("View file", (d, w) -> app.library().documentMenu(doc, "bill", bill.optString("id")));
-        app.showPrivateDialog(dialog);
-    }
-
-    private void editBill(JSONObject bill) {
-        MainActivity.Form form = app.new Form(bill == null ? "Add electricity bill" : "Edit electricity bill");
-        EditText month = form.field("Billing month (YYYY-MM)", bill == null ? YearMonth.from(Ledger.today()).toString() : field(bill, "month"), TEXT);
-        EditText amount = form.field("Bill amount (₹), optional", bill != null && bill.has("amount") ? Ledger.amountInput(bill.optLong("amount")) : "", MONEY);
-        EditText notes = form.field("Notes", field(bill, "notes"), NOTES);
-        form.show("Save bill", () -> {
-            YearMonth period = parseMonth(value(month));
-            String entered = value(amount);
-            long paise = entered.isEmpty() || entered.matches("0+(\\.0{1,2})?") ? 0 : Ledger.paise(entered);
-            String[] id = {field(bill, "id")};
-            app.mutate(root -> {
-                JSONObject unit = app.unit(root);
-                JSONObject record = bill == null ? Ledger.create(unit, "bills") : Ledger.require(unit, "bills", id[0]);
-                record.put("month", period.toString()).put("notes", value(notes));
-                if (bill == null) record.put("consumer", unit.optString("consumer"));
-                if (entered.isEmpty()) record.remove("amount");
-                else record.put("amount", paise);
-                id[0] = record.optString("id");
-            });
-            if (bill == null) {
-                app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Bill saved").setMessage("Attach the bill PDF or photo?")
-                        .setPositiveButton("Attach file", (d, w) -> app.library().attachmentPicker("bill", id[0]))
-                        .setNegativeButton("Later", null));
-            }
-        });
-    }
+    private static String display(String text) { return text.isEmpty() ? "—" : text; }
 
     private static String phone(String input) {
         if (input.isEmpty()) return "";

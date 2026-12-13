@@ -1,6 +1,7 @@
 package com.sanmeetsharma.rentals;
 
 import android.app.Activity;
+import android.animation.ValueAnimator;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -10,6 +11,7 @@ import android.os.Build;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -96,5 +98,13 @@ final class Ui {
 
     void weight(LinearLayout line, View child) {
         line.addView(child, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+    }
+
+    void enter(View page) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        page.setAlpha(0f);
+        page.setTranslationY(dp(9));
+        page.animate().alpha(1f).translationY(0f).setDuration(200)
+                .setInterpolator(new DecelerateInterpolator()).start();
     }
 }

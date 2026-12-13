@@ -30,7 +30,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 final class Vault {
     static final int MAX_FILE = 15 * 1024 * 1024;
-    private static final int MAX_STATE = 8 * 1024 * 1024;
+    static final int MAX_STATE = 8 * 1024 * 1024;
     private static final long MAX_ARCHIVE = 512L * 1024 * 1024;
     private static final String STATE = "records.bin";
     private static final String KEY = "key.bin";
@@ -46,6 +46,7 @@ final class Vault {
 
     interface Change { void apply(JSONObject state) throws Exception; }
     interface AttachmentChange { void apply(JSONObject state, JSONObject attachment) throws Exception; }
+    record SyncView(String generation, JSONObject state, JSONObject records, String fingerprint, String connection) {}
 
     static synchronized Vault open(Context context) throws Exception {
         if (instance == null) instance = new Vault(context.getApplicationContext(), false);
@@ -88,6 +89,82 @@ final class Vault {
 
     synchronized JSONObject read() throws Exception {
         return readState(folder, dataKey);
+    }
+
+    synchronized SyncView syncView() throws Exception {
+        JSONObject state = read();
+        JSONObject records = SyncMerge.records(state);
+        return new SyncView(folder.getName(), state, records, SyncMerge.fingerprint(records), connection(state));
+    }
+
+    synchronized void rememberSync(SyncView expected, JSONObject config) throws Exception {
+        JSONObject current = checkSyncView(expected);
+        current.put("driveSync", config);
+        writeState(current);
+    }
+
+    synchronized boolean hasSyncAttachment(SyncView expected, String id) throws Exception {
+        checkSyncView(expected);
+        if (!validId(id)) throw new IOException("Invalid attachment ID.");
+        return new File(folder, blobName(id)).isFile();
+    }
+
+    synchronized byte[] syncAttachment(SyncView expected, String id) throws Exception {
+        checkSyncView(expected);
+        return attachment(id);
+    }
+
+    synchronized void stageSyncAttachment(SyncView expected, String id, byte[] data) throws Exception {
+        if (hasSyncAttachment(expected, id)) return;
+        if (data.length == 0 || data.length > MAX_FILE) throw new IOException("Invalid synced attachment.");
+        String path = blobName(id);
+        write(new File(folder, path), encrypt(dataKey, path, data));
+    }
+
+    synchronized void applySync(SyncView expected, JSONObject remote, JSONObject config) throws Exception {
+        JSONObject current = checkSyncView(expected);
+        if (!expected.fingerprint.equals(SyncMerge.fingerprint(SyncMerge.records(current)))) {
+            throw new DriveSync.Changed();
+        }
+        JSONObject replacement = SyncMerge.records(remote);
+        replacement.put("reminders", current.optBoolean("reminders"));
+        if (current.has("githubToken")) replacement.put("githubToken", current.getString("githubToken"));
+        replacement.put("driveSync", config);
+        for (JSONObject property : Ledger.rows(replacement, "properties")) {
+            JSONObject previous = Ledger.find(current, "properties", property.optString("id"));
+            for (JSONObject unit : Ledger.rows(property, "units")) {
+                JSONObject before = Ledger.find(previous, "units", unit.optString("id"));
+                if (before != null && before.optString("consumer").equals(unit.optString("consumer"))) {
+                    unit.put("electricityStatus", before.optJSONObject("electricityStatus"));
+                }
+            }
+        }
+        Set<String> retained = attachments(replacement);
+        for (String path : retained) {
+            if (!new File(folder, path).isFile()) throw new IOException("Sync attachment is missing.");
+        }
+        writeState(replacement);
+        for (String path : attachments(current)) {
+            if (!retained.contains(path)) new AtomicFile(new File(folder, path)).delete();
+        }
+    }
+
+    private JSONObject checkSyncView(SyncView expected) throws Exception {
+        if (!folder.getName().equals(expected.generation)) throw new DriveSync.Changed();
+        JSONObject current = read();
+        if (!expected.connection.equals(connection(current))) throw new DriveSync.Changed();
+        return current;
+    }
+
+    private static String connection(JSONObject state) {
+        JSONObject config = state.optJSONObject("driveSync");
+        return config == null ? "" : config.optString("id");
+    }
+
+    static Set<String> attachmentIds(JSONObject state) {
+        Set<String> ids = new HashSet<>();
+        for (String path : attachments(state)) ids.add(path.substring(4, path.length() - 4));
+        return ids;
     }
 
     synchronized void update(Change change) throws Exception {
@@ -183,6 +260,7 @@ final class Vault {
             files.remove(STATE);
             if (!files.equals(attachments(restored))) throw new IOException("Backup attachments are incomplete.");
             restored.remove("githubToken");
+            restored.remove("driveSync");
             write(new File(staged, STATE), encrypt(restoredKey, STATE, restored.toString().getBytes(StandardCharsets.UTF_8)));
             writeKey(staged, restoredKey);
             File previous = folder;
@@ -198,6 +276,7 @@ final class Vault {
         if (STATE.equals(path)) {
             JSONObject portable = read();
             portable.remove("githubToken");
+            portable.remove("driveSync");
             zip.write(encrypt(dataKey, STATE, portable.toString().getBytes(StandardCharsets.UTF_8)));
         } else {
             zip.write(readFile(new File(folder, path), limit));
@@ -248,7 +327,7 @@ final class Vault {
         return generator.generateKey();
     }
 
-    private static SecretKey passwordKey(char[] passphrase, byte[] salt) throws Exception {
+    static SecretKey passwordKey(char[] passphrase, byte[] salt) throws Exception {
         PBEKeySpec spec = new PBEKeySpec(passphrase, salt, 600_000, 256);
         try {
             byte[] key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
@@ -264,7 +343,7 @@ final class Vault {
         return bytes;
     }
 
-    private static byte[] encrypt(SecretKey key, String name, byte[] input) throws Exception {
+    static byte[] encrypt(SecretKey key, String name, byte[] input) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key);
         cipher.updateAAD(name.getBytes(StandardCharsets.US_ASCII));
@@ -274,7 +353,7 @@ final class Vault {
         return output;
     }
 
-    private static byte[] decrypt(SecretKey key, String name, byte[] input) throws Exception {
+    static byte[] decrypt(SecretKey key, String name, byte[] input) throws Exception {
         if (input.length < 28) throw new IOException("Encrypted file is incomplete.");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, input, 0, 12));
