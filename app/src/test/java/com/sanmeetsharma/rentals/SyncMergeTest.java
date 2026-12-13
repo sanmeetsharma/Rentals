@@ -4,6 +4,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.time.YearMonth;
+
 import static org.junit.Assert.*;
 
 public class SyncMergeTest {
@@ -55,5 +57,26 @@ public class SyncMergeTest {
         JSONObject projectedUnit = Ledger.rows(Ledger.require(projection, "properties", "property"), "units").get(0);
         assertFalse(projectedUnit.has("electricityStatus"));
         assertTrue(unit.has("electricityStatus"));
+    }
+
+    @Test public void competingRentChangesRequireAChoiceForTheSameMonth() throws Exception {
+        JSONObject base = state();
+        JSONObject unit = Ledger.create(Ledger.require(base, "properties", "property"), "units");
+        JSONObject tenant = Ledger.create(unit, "tenants").put("start", "2026-01-01");
+        Ledger.create(tenant, "rates").put("month", "2026-01").put("amount", 100_000);
+        JSONObject earlier = new JSONObject(base.toString());
+        JSONObject later = new JSONObject(base.toString());
+        Ledger.create(firstTenant(earlier), "rates").put("month", "2026-03").put("amount", 120_000);
+        Ledger.create(firstTenant(later), "rates").put("month", "2026-03").put("amount", 130_000);
+
+        assertThrows(SyncMerge.Conflict.class, () -> SyncMerge.merge(base, earlier, later, SyncMerge.Preference.ASK));
+        JSONObject merged = firstTenant(SyncMerge.merge(base, earlier, later, SyncMerge.Preference.EARLIER));
+        assertEquals(3, Ledger.rows(merged, "rates").size());
+        assertEquals(120_000, Ledger.charge(null, null, merged, YearMonth.of(2026, 3)).rent());
+    }
+
+    private JSONObject firstTenant(JSONObject state) throws Exception {
+        return Ledger.require(state, "properties", "property").getJSONArray("units").getJSONObject(0)
+                .getJSONArray("tenants").getJSONObject(0);
     }
 }
