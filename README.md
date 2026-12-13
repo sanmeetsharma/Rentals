@@ -8,21 +8,29 @@ Download **Rentals.apk** from the [latest private release](https://github.com/sa
 
 ## Manage rentals
 
-- Add a property, then create single rooms, multi-room rentals, shops or other units. Attach PDFs and photos from the device or Google Drive.
+- Add a property and its floors, then assign rooms, apartments and shops to a floor. Existing rentals appear under **Unassigned rentals** until you move them using **Edit**. Attach PDFs and photos from the device or Google Drive.
 - Add a tenancy with the tenant’s name, phone, occupation, household size, tenancy dates, notes, monthly rent and due day. Attach an agreed ID document such as a masked Aadhaar copy with the QR code covered. Ending a tenancy preserves its payments, rent changes and documents.
-- Use **Rent ledger** to record full or partial payments, view balances, and open a prefilled SMS or WhatsApp reminder. You confirm and send the message in the messaging app. Owner notifications are optional and check for rent due within three days and overdue balances.
-- Look up electricity bills by saving the HPSEBL consumer ID on a rental and tapping **Look up latest HPSEBL bill**. Rentals submits the ID to the [official bill viewer](https://app.hpseb.in/BillViewApp/). Save a PDF or a copy of the displayed bill in the vault. For older bills, open the [HPSEBL history portal](https://cportal.amihpseb.co.in/Forms/Pages/ConsumerLogin), then add downloaded bills to the rental. The in-app list shows the latest saved bill first.
+- Use **Record payment** on a tenant’s page or in the **Rent ledger**. Enter the date the money arrived and leave the starting month blank to clear the oldest balance first. Pick a starting month to direct a payment to a particular period. The receipt lists all arrears and advance allocations. You can send rent reminders through SMS or WhatsApp from a monthly charge.
+- Save the rental’s 12-digit HPSEBL consumer ID. Rentals checks the [official bill viewer](https://app.hpseb.in/BillViewApp/) on opening and when you tap **Refresh**. The online status depends on what HPSEBL publishes for the latest bill. Each saved month shows payments you recorded and supports PDF or photo receipts. Use the [HPSEBL history portal](https://cportal.amihpseb.co.in/Forms/Pages/ConsumerLogin) to find older statements and add them manually.
 - Rent is calculated per calendar month. Start and end months use the full monthly rate. The due date is limited to the days within the tenancy and the month. Rent changes take effect in the selected month. A month with recorded payments keeps its existing rent amount.
 
 ## Encryption and Google Drive
 
-Rentals locks when you leave the app and automatically prompts for authentication when you reopen it. Use your enrolled fingerprint or your Android screen-lock PIN, pattern, or password. If the device has no screen lock, set one in Android Settings first.
+Rentals prompts for your fingerprint or Android screen lock on a fresh launch and when returning after five minutes in the background. A shorter break keeps your session unlocked. If the device has no screen lock, set one in Android Settings first.
 
 Records and attachments use AES-256-GCM. A wrapping key in Android Keystore protects the device copy of the vault key. The app blocks screenshots on its screens and disables Android app backups for the vault.
 
-Use **Settings → Export encrypted backup** and choose Google Drive from the Android file picker. The backup contains encrypted records and attachments and requires the backup passphrase to restore. Drive must be available in the file picker. The app uses a manual backup and restore workflow. Imported originals stay wherever you selected them from.
+Use **Settings → Export encrypted backup** and choose Google Drive or another destination from the Android file picker. The backup contains encrypted records and attachments and requires the backup passphrase to restore. Imported originals stay wherever you selected them from.
 
 A backup can be restored to another device. Keep its passphrase and a recent backup before switching phones or uninstalling the app. Restoring replaces the current device’s vault after validating the backup. The GitHub update token is entered separately on each device.
+
+## Sync across phones
+
+On the phone that already has your records, open **Settings → Start sync on this phone**, select your Google account, and choose a sync passphrase. On an empty installation on another phone, choose **Connect this phone**, select the same Google account, and enter the same passphrase. Sync runs on opening, after local changes, and every minute while the app is open. Use **Sync now** to check immediately.
+
+Records and attachments are encrypted on the phone before uploading to Rentals’ private Google Drive app-data folder. Independent offline edits merge when both phones reconnect. If the same field changed on both phones, Settings asks which saved value to keep. The Google Drive copy retains encrypted revisions for merging offline changes. A phone with a different existing vault must be backed up separately before joining from an empty installation.
+
+To enable Drive sync for a signed build, enable **Google Drive API** and configure the Google Auth consent screen in your Google Cloud project. Create an **Android OAuth client** for package `com.sanmeetsharma.rentals` and the SHA-1 of the certificate signing that build. For a consent screen in Testing, add the Google account you will use as a test user. Register the debug certificate separately if testing with a debug build. The app requests the `drive.appdata` scope through Google Play services.
 
 ## Update from the private repository
 

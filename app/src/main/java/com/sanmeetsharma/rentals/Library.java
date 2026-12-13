@@ -47,6 +47,7 @@ final class Library {
     private String unit = "";
     private String tenant = "";
     private String bill = "";
+    private String payment = "";
     private File install;
 
     Library(MainActivity app, Bundle saved) {
@@ -57,6 +58,7 @@ final class Library {
         unit = saved.getString("attachUnit", "");
         tenant = saved.getString("attachTenant", "");
         bill = saved.getString("attachBill", "");
+        payment = saved.getString("attachPayment", "");
         if (saved.getBoolean("install")) install = new File(app.getCacheDir(), "updates/Rentals.apk");
     }
 
@@ -66,12 +68,14 @@ final class Library {
         out.putString("attachUnit", unit);
         out.putString("attachTenant", tenant);
         out.putString("attachBill", bill);
+        out.putString("attachPayment", payment);
         out.putBoolean("install", install != null);
     }
 
     void settings() {
-        app.heading("Settings", "Backups, reminders and app updates");
-        app.section("Vault and Google Drive", "", null);
+        app.heading("Settings", "");
+        app.driveSync().settings();
+        app.section("Encrypted backups", "", null);
         app.card("Export encrypted backup", "Choose Google Drive or another location", "›", this::backupPicker);
         app.card("Restore encrypted backup", "Open a Rentals backup with its passphrase", "›", this::restorePicker);
         app.section("Rent reminders", "", null);
@@ -195,11 +199,20 @@ final class Library {
     }
 
     void attachmentPicker(String type, String billId) {
+        attachmentPicker(type, billId, "");
+    }
+
+    void paymentProofPicker(String billId, String paymentId) {
+        attachmentPicker("bill-proof", billId, paymentId);
+    }
+
+    private void attachmentPicker(String type, String billId, String paymentId) {
         kind = type;
         property = app.propertyId;
         unit = app.unitId;
         tenant = app.tenantId;
         bill = billId;
+        payment = paymentId;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/pdf"});
         picker(intent, ATTACH);
@@ -220,7 +233,7 @@ final class Library {
         }
         if (result != Activity.RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (request == ATTACH) attach(uri, kind, property, unit, tenant, bill);
+        if (request == ATTACH) attach(uri, kind, property, unit, tenant, bill, payment);
         if (request == BACKUP || request == RESTORE) passphrase(uri, request == RESTORE);
     }
 
@@ -259,7 +272,7 @@ final class Library {
         });
     }
 
-    private void attach(Uri uri, String target, String p, String u, String t, String b) {
+    private void attach(Uri uri, String target, String p, String u, String t, String b, String paid) {
         app.background("File attached to the encrypted vault.", () -> {
             try (InputStream source = app.getContentResolver().openInputStream(uri)) {
                 if (source == null) throw new java.io.IOException();
@@ -283,6 +296,10 @@ final class Library {
                             JSONObject bill = Ledger.require(unit, "bills", b);
                             if (bill.has("doc")) throw new IllegalArgumentException("This bill already has a file.");
                             bill.put("doc", doc);
+                        } else if ("bill-proof".equals(target)) {
+                            JSONObject payment = Ledger.require(Ledger.require(unit, "bills", b), "payments", paid);
+                            if (payment.has("proof")) throw new IllegalArgumentException("This payment already has proof.");
+                            payment.put("proof", doc);
                         } else if ("tenant".equals(target)) {
                             Ledger.array(Ledger.require(unit, "tenants", t), "documents").put(doc);
                         } else throw new IllegalArgumentException("Unknown destination.");
@@ -309,6 +326,14 @@ final class Library {
     }
 
     void documentMenu(JSONObject doc, String target, String bill) {
+        documentMenu(doc, target, bill, "");
+    }
+
+    void paymentProofMenu(JSONObject doc, String bill, String payment) {
+        documentMenu(doc, "bill-proof", bill, payment);
+    }
+
+    private void documentMenu(JSONObject doc, String target, String bill, String payment) {
         app.showPrivateDialog(new AlertDialog.Builder(app).setTitle(doc.optString("name")).setNegativeButton("Close", null)
                 .setPositiveButton("Preview", (d, w) -> preview(doc))
                 .setNeutralButton("Remove", (d, w) -> app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Remove attachment?")
@@ -316,15 +341,27 @@ final class Library {
                         .setNegativeButton("Cancel", null).setPositiveButton("Remove", (confirm, ignored) -> {
                             try {
                                 app.vault.remove(state -> {
-                                    if ("bill".equals(target)) Ledger.require(app.unit(state), "bills", bill).remove("doc");
-                                    else Ledger.delete("tenant".equals(target) ? app.tenant(state) : app.property(state),
-                                            "documents", doc.optString("id"));
+                                    if ("bill".equals(target)) removeFile(Ledger.require(app.unit(state), "bills", bill), "doc", doc);
+                                    else if ("bill-proof".equals(target)) {
+                                        JSONObject paid = Ledger.require(Ledger.require(app.unit(state), "bills", bill), "payments", payment);
+                                        removeFile(paid, "proof", doc);
+                                    } else Ledger.delete("tenant".equals(target) ? app.tenant(state) : app.property(state),
+                                                "documents", doc.optString("id"));
                                 }, doc.optString("blob"));
                                 app.refresh();
+                                app.recordsChanged();
                             } catch (Exception error) {
                                 app.notice("Could not remove the attachment.");
                             }
                         }))));
+    }
+
+    private static void removeFile(JSONObject owner, String field, JSONObject doc) {
+        JSONObject current = owner.optJSONObject(field);
+        if (current == null || !doc.optString("blob").equals(current.optString("blob"))) {
+            throw new IllegalArgumentException("This attachment changed.");
+        }
+        owner.remove(field);
     }
 
     private void preview(JSONObject doc) {
