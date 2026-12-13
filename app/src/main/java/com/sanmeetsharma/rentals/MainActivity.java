@@ -172,6 +172,21 @@ public final class MainActivity extends SecureActivity {
         driveSync.changed();
     }
 
+    void confirmDelete(String title, String message, Vault.Change change) {
+        showPrivateDialog(new AlertDialog.Builder(this).setTitle(title).setMessage(message)
+                .setNegativeButton("Cancel", null).setPositiveButton("Delete", (dialog, which) -> {
+                    try {
+                        vault.remove(change);
+                        refresh();
+                        recordsChanged();
+                    } catch (IllegalArgumentException error) {
+                        notice(error.getMessage());
+                    } catch (Exception error) {
+                        notice("Could not delete this record.");
+                    }
+                }));
+    }
+
     void selectTab(int selected) {
         if (!canAccess() || vault == null) return;
         tab = selected;
@@ -445,7 +460,8 @@ public final class MainActivity extends SecureActivity {
     }
 
     void chargeCard(Ledger.Charge charge) {
-        String status = charge.balance() == 0 ? "Paid" : "Due " + date(charge.due().toString());
+        String status = charge.rent() == 0 ? "Rent unrecorded"
+                : charge.balance() == 0 ? "Paid" : "Due " + date(charge.due().toString());
         String label = charge.month().format(MONTH) + " · " + charge.unit().optString("name");
         card(label, charge.tenant().optString("name") + " · " + status,
                 Ledger.money(charge.balance() == 0 ? charge.paid() : charge.balance()), () -> rentDetails(charge));
@@ -459,40 +475,68 @@ public final class MainActivity extends SecureActivity {
                 + "\n" + charge.tenant().optString("name") + "\nDue " + date(charge.due().toString())
                 + "\n\nRent " + Ledger.money(charge.rent()) + "   ·   Received " + Ledger.money(charge.paid())
                 + "\nBalance " + Ledger.money(charge.balance()));
+        AlertDialog.Builder builder = form.builder().setNegativeButton("Close", null);
+        if (charge.balance() > 0) builder.setNeutralButton("Remind tenant", (d, w) -> remind(charge));
+        AlertDialog dialog = builder.setPositiveButton("Record payment", (d, w) -> recordPayment(charge.property(),
+                charge.unit(), charge.tenant(), charge.month(), charge.balance())).create();
         for (JSONObject payment : Ledger.rows(charge.tenant(), "payments")) {
             for (JSONObject allocation : Ledger.allocations(payment)) {
                 if (!charge.month().toString().equals(allocation.optString("month"))) continue;
                 form.note(Ledger.money(allocation.optLong("amount")) + " · " + date(payment.optString("date"))
                         + (payment.optString("notes").isEmpty() ? "" : "\n" + payment.optString("notes")));
+                form.button("Edit payment", () -> {
+                    dialog.dismiss();
+                    editRentPayment(charge.property(), charge.unit(), charge.tenant(), payment);
+                });
             }
         }
-        AlertDialog.Builder dialog = form.builder().setNegativeButton("Close", null);
-        if (charge.balance() > 0) {
-            dialog.setNeutralButton("Remind tenant", (d, w) -> remind(charge));
-        }
-        dialog.setPositiveButton("Record payment", (d, w) -> recordPayment(charge.property(), charge.unit(),
-                charge.tenant(), charge.month(), charge.balance()));
         showPrivateDialog(dialog);
     }
 
     void recordPayment(JSONObject property, JSONObject unit, JSONObject tenant, YearMonth month, long balance) {
-        Form form = new Form("Record rent payment");
-        EditText amount = form.field("Amount received (₹)", balance > 0 ? Ledger.amountInput(balance) : "", MONEY);
-        EditText date = form.dateField("Received on", Ledger.today().toString(), false);
-        EditText start = form.field("Apply from month (YYYY-MM), optional", month == null ? "" : month.toString(), TEXT);
+        rentPayment(property, unit, tenant, null, month, balance);
+    }
+
+    void editRentPayment(JSONObject property, JSONObject unit, JSONObject tenant, JSONObject receipt) {
+        rentPayment(property, unit, tenant, receipt, Ledger.paymentStartingMonth(receipt), receipt.optLong("amount"));
+    }
+
+    private void rentPayment(JSONObject property, JSONObject unit, JSONObject tenant, JSONObject receipt,
+                             YearMonth month, long amountPaise) {
+        Form form = new Form(receipt == null ? "Record rent payment" : "Edit rent payment");
+        EditText amount = form.field("Amount received (₹)", amountPaise > 0 ? Ledger.amountInput(amountPaise) : "", MONEY);
+        String paidOn = receipt == null ? "" : receipt.optString("date");
+        CalendarField date = form.dateField("Received on", paidOn.isEmpty() ? Ledger.today().toString() : paidOn,
+                false, Ledger.today());
+        CalendarField start = form.monthField("Apply from month (optional)", month == null ? "" : month.toString(), true);
         form.note("Leave the month blank to cover the oldest balance first. Any extra is applied to later months as advance rent.");
-        EditText notes = form.field("Notes or payment reference", "", NOTES);
+        EditText notes = form.field("Notes or payment reference", receipt == null ? "" : receipt.optString("notes"), NOTES);
+        Runnable delete = receipt == null ? null : () -> confirmDelete("Delete rent payment?",
+                "This removes the receipt and restores any rent balances it covered.", root -> {
+                    JSONObject current = paymentTenant(root, property, unit, tenant);
+                    JSONObject stored = Ledger.require(current, "payments", receipt.optString("id"));
+                    checkEdit(receipt, stored, "amount", "date", "notes", "applyFrom", "month", "allocations");
+                    Ledger.delete(current, "payments", stored.optString("id"));
+                });
         form.show("Save payment", () -> {
             long paid = Ledger.paise(value(amount));
-            LocalDate received = parseDate(value(date));
-            YearMonth startingMonth = value(start).isEmpty() ? null : parseMonth(value(start));
             mutate(root -> {
-                JSONObject p = Ledger.require(root, "properties", property.optString("id"));
-                JSONObject u = Ledger.require(p, "units", unit.optString("id"));
-                JSONObject t = Ledger.require(u, "tenants", tenant.optString("id"));
-                Ledger.recordPayment(t, received, startingMonth, paid, value(notes), Ledger.today());
+                JSONObject current = paymentTenant(root, property, unit, tenant);
+                if (receipt == null) {
+                    Ledger.recordPayment(current, date.date(), start.month(), paid, value(notes), Ledger.today());
+                } else {
+                    JSONObject stored = Ledger.require(current, "payments", receipt.optString("id"));
+                    checkEdit(receipt, stored, "amount", "date", "notes", "applyFrom", "month", "allocations");
+                    Ledger.editPayment(current, stored, date.date(), start.month(), paid, value(notes), Ledger.today());
+                }
             });
-        });
+        }, delete);
+    }
+
+    private static JSONObject paymentTenant(JSONObject root, JSONObject property, JSONObject unit, JSONObject tenant) {
+        JSONObject p = Ledger.require(root, "properties", property.optString("id"));
+        JSONObject u = Ledger.require(p, "units", unit.optString("id"));
+        return Ledger.require(u, "tenants", tenant.optString("id"));
     }
 
     private void remind(Ledger.Charge charge) {
@@ -653,21 +697,24 @@ public final class MainActivity extends SecureActivity {
             return field;
         }
 
-        EditText dateField(String label, String initial, boolean optional) {
-            EditText field = field(label, initial, TEXT);
-            field.setFocusable(false);
-            field.setOnClickListener(view -> {
-                LocalDate selected = value(field).isEmpty() ? Ledger.today() : parseDate(value(field));
-                var picker = new android.app.DatePickerDialog(MainActivity.this,
-                        (calendar, year, month, day) -> field.setText(LocalDate.of(year, month + 1, day).toString()),
-                        selected.getYear(), selected.getMonthValue() - 1, selected.getDayOfMonth());
-                picker.getDatePicker().setMinDate(LocalDate.of(1900, 1, 1)
-                        .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli());
-                picker.getDatePicker().setMaxDate(LocalDate.of(2100, 12, 31)
-                        .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli());
-                if (optional) picker.setButton(AlertDialog.BUTTON_NEUTRAL, "Clear", (dialog, which) -> field.setText(""));
-                showPrivateDialog(picker);
-            });
+        CalendarField dateField(String label, String initial, boolean optional) {
+            return dateField(label, initial, optional, CalendarField.MAX);
+        }
+
+        CalendarField dateField(String label, String initial, boolean optional, LocalDate latest) {
+            return calendarField(label, initial.isEmpty() ? null : LocalDate.parse(initial), false, optional, latest);
+        }
+
+        CalendarField monthField(String label, String initial, boolean optional) {
+            return calendarField(label, initial.isEmpty() ? null : YearMonth.parse(initial).atDay(1),
+                    true, optional, CalendarField.MAX);
+        }
+
+        private CalendarField calendarField(String label, LocalDate initial, boolean monthOnly, boolean optional, LocalDate latest) {
+            label(label);
+            CalendarField field = new CalendarField(MainActivity.this, label, initial, monthOnly, optional, latest);
+            fields.addView(field.view(), new LinearLayout.LayoutParams(-1, -2));
+            ui.gap(fields, 9);
             return field;
         }
 
@@ -692,6 +739,8 @@ public final class MainActivity extends SecureActivity {
             ui.gap(fields, 8);
         }
 
+        void button(String label, Runnable action) { fields.addView(ui.button(label, false, action)); }
+
         AlertDialog.Builder builder() { return new AlertDialog.Builder(MainActivity.this).setTitle(title).setView(scroll); }
 
         void showPage(String save, Runnable cancel, Submit submit) {
@@ -705,7 +754,13 @@ public final class MainActivity extends SecureActivity {
         }
 
         void show(String save, Submit submit) {
-            AlertDialog dialog = builder().setNegativeButton("Cancel", null).setPositiveButton(save, null).create();
+            show(save, submit, null);
+        }
+
+        void show(String save, Submit submit, Runnable delete) {
+            AlertDialog.Builder builder = builder().setNegativeButton("Cancel", null).setPositiveButton(save, null);
+            if (delete != null) builder.setNeutralButton("Delete", (d, w) -> delete.run());
+            AlertDialog dialog = builder.create();
             dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
                 if (submit(submit)) dialog.dismiss();
             }));
@@ -737,29 +792,13 @@ public final class MainActivity extends SecureActivity {
     static void checkEdit(JSONObject shown, JSONObject stored, String... fields) {
         if (shown == null) return;
         for (String field : fields) {
-            if (!java.util.Objects.equals(shown.opt(field), stored.opt(field))) {
+            if (!SyncMerge.same(shown.opt(field), stored.opt(field))) {
                 throw new IllegalArgumentException("This record changed since you opened it. Close and reopen the editor.");
             }
         }
     }
 
     static String date(String value) { return value.isEmpty() ? "" : LocalDate.parse(value).format(DATE); }
-
-    static LocalDate parseDate(String value) {
-        try {
-            LocalDate day = LocalDate.parse(value);
-            if (day.getYear() >= 1900 && day.getYear() <= 2100) return day;
-        } catch (RuntimeException ignored) {}
-        throw new IllegalArgumentException("Enter a valid date in YYYY-MM-DD format.");
-    }
-
-    static YearMonth parseMonth(String value) {
-        try {
-            YearMonth month = YearMonth.parse(value);
-            if (month.getYear() >= 1900 && month.getYear() <= 2100) return month;
-        } catch (RuntimeException ignored) {}
-        throw new IllegalArgumentException("Enter a valid month in YYYY-MM format.");
-    }
 
     static int integer(EditText field, int min, int max, String label) {
         try {

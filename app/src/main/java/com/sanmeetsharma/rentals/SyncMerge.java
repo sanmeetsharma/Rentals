@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 
 final class SyncMerge {
+    private static final Set<String> PAYMENT_PLAN_FIELDS = Set.of("amount", "month", "applyFrom", "allocations");
     enum Preference { ASK, EARLIER, LATER }
 
     static final class Conflict extends Exception {
@@ -54,12 +55,15 @@ final class SyncMerge {
             }
             JSONObject original = base == null ? new JSONObject() : (JSONObject) base;
             JSONObject result = new JSONObject();
+            JSONObject plan = left.has("allocations") || right.has("allocations")
+                    ? mergePaymentPlan(original, left, right, preference) : null;
             Set<String> keys = new LinkedHashSet<>();
             original.keys().forEachRemaining(keys::add);
             left.keys().forEachRemaining(keys::add);
             right.keys().forEachRemaining(keys::add);
             for (String key : keys) {
-                Object value = mergeValue(original.opt(key), left.opt(key), right.opt(key), preference);
+                Object value = plan != null && PAYMENT_PLAN_FIELDS.contains(key) ? plan.opt(key)
+                        : mergeValue(original.opt(key), left.opt(key), right.opt(key), preference);
                 if ("rates".equals(key) && value instanceof JSONArray rates) {
                     value = resolveRates(original, left, right, rates, preference);
                 }
@@ -93,6 +97,22 @@ final class SyncMerge {
             case EARLIER -> earlier;
             case LATER -> later;
         };
+    }
+
+    private static JSONObject mergePaymentPlan(JSONObject base, JSONObject earlier, JSONObject later,
+                                               Preference preference) throws JSONException, Conflict {
+        JSONObject original = paymentPlan(base);
+        JSONObject one = paymentPlan(earlier);
+        JSONObject two = paymentPlan(later);
+        if (same(one, two) || same(original, two)) return one;
+        if (same(original, one)) return two;
+        return (JSONObject) resolve(one, two, preference);
+    }
+
+    private static JSONObject paymentPlan(JSONObject receipt) throws JSONException {
+        JSONObject plan = new JSONObject();
+        for (String field : PAYMENT_PLAN_FIELDS) plan.put(field, receipt.opt(field));
+        return plan;
     }
 
     private static JSONArray resolveRates(JSONObject base, JSONObject earlier, JSONObject later, JSONArray merged,
@@ -138,7 +158,7 @@ final class SyncMerge {
         return keyed;
     }
 
-    private static boolean same(Object one, Object two) {
+    static boolean same(Object one, Object two) {
         if (one == two) return true;
         if (one == null || two == null) return false;
         if (one instanceof JSONObject || one instanceof JSONArray || two instanceof JSONObject || two instanceof JSONArray) {

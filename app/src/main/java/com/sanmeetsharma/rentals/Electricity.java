@@ -39,6 +39,21 @@ final class Electricity {
         return monthMatch;
     }
 
+    static void excludeFromImport(JSONObject unit, String consumer, String month) throws JSONException {
+        if (consumer.isEmpty() || month.isEmpty()) return;
+        JSONObject excluded = unit.optJSONObject("excludedBills");
+        if (excluded == null) {
+            excluded = new JSONObject();
+            unit.put("excludedBills", excluded);
+        }
+        excluded.put(consumer + "/" + month, true);
+    }
+
+    static void allowImport(JSONObject unit, String consumer, String month) {
+        JSONObject excluded = unit.optJSONObject("excludedBills");
+        if (excluded != null) excluded.remove(consumer + "/" + month);
+    }
+
     static void saveLatest(JSONObject unit, JSONObject latest) throws JSONException {
         String consumer = latest.optString("consumer");
         if (!consumer.equals(unit.optString("consumer"))) return;
@@ -47,7 +62,9 @@ final class Electricity {
         String invoice = latest.optString("invoice");
         JSONObject bill = matchingBill(unit, consumer, month, invoice);
         if (bill == null && !month.isEmpty()) {
-            String identity = unit.optString("id") + "/" + consumer + "/" + invoice;
+            JSONObject excluded = unit.optJSONObject("excludedBills");
+            if (excluded != null && excluded.optBoolean(consumer + "/" + month)) return;
+            String identity = unit.optString("id") + "/" + consumer + "/" + (invoice.isEmpty() ? month : invoice);
             String id = UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8)).toString();
             bill = new JSONObject().put("id", id).put("month", month).put("consumer", consumer);
             Ledger.array(unit, "bills").put(bill);

@@ -49,4 +49,21 @@ public class ElectricityTest {
         assertEquals("paid", Electricity.providerStatus(unit, bill).getString("status"));
         assertEquals("Receipt", Ledger.rows(bill, "payments").get(0).getJSONObject("proof").getString("name"));
     }
+
+    @Test public void refreshDoesNotRecreateADeletedBill() throws Exception {
+        JSONObject unit = new JSONObject().put("consumer", CONSUMER);
+        JSONObject latest = HpseblLatestBill.parse(STATEMENT, CONSUMER);
+        Electricity.saveLatest(unit, latest);
+        JSONObject saved = Ledger.rows(unit, "bills").get(0);
+        Electricity.excludeFromImport(unit, CONSUMER, saved.getString("month"));
+        Ledger.delete(unit, "bills", saved.getString("id"));
+
+        Electricity.saveLatest(unit, latest);
+        assertTrue(Ledger.rows(unit, "bills").isEmpty());
+        assertEquals("2026-11", unit.getJSONObject("electricityStatus").getString("month"));
+
+        Electricity.allowImport(unit, CONSUMER, "2026-11");
+        Electricity.saveLatest(unit, latest);
+        assertEquals(1, Ledger.rows(unit, "bills").size());
+    }
 }

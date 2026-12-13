@@ -4,6 +4,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 
+import java.time.LocalDate;
 import java.time.YearMonth;
 
 import static org.junit.Assert.*;
@@ -75,6 +76,30 @@ public class SyncMergeTest {
         JSONObject merged = firstTenant(SyncMerge.merge(base, earlier, later, SyncMerge.Preference.EARLIER));
         assertEquals(3, Ledger.rows(merged, "rates").size());
         assertEquals(120_000, Ledger.charge(null, null, merged, YearMonth.of(2026, 3)).rent());
+    }
+
+    @Test public void keepsEditedPaymentAmountAndAllocationTogetherWhenResolvingConflicts() throws Exception {
+        JSONObject base = state();
+        JSONObject unit = Ledger.create(Ledger.require(base, "properties", "property"), "units");
+        JSONObject tenant = Ledger.create(unit, "tenants").put("start", "2026-01-01");
+        Ledger.create(tenant, "rates").put("month", "2026-01").put("amount", 100_000);
+        LocalDate today = LocalDate.of(2026, 2, 10);
+        YearMonth january = YearMonth.of(2026, 1);
+        String id = Ledger.recordPayment(tenant, today, january, 70_000, "", today).getString("id");
+        JSONObject earlier = new JSONObject(base.toString());
+        JSONObject later = new JSONObject(base.toString());
+        JSONObject first = firstTenant(earlier);
+        JSONObject second = firstTenant(later);
+        Ledger.editPayment(first, Ledger.require(first, "payments", id), today, january, 40_000, "Bank", today);
+        Ledger.editPayment(second, Ledger.require(second, "payments", id), today, january.plusMonths(1), 70_000, "", today);
+
+        assertThrows(SyncMerge.Conflict.class, () -> SyncMerge.merge(base, earlier, later, SyncMerge.Preference.ASK));
+        JSONObject merged = firstTenant(SyncMerge.merge(base, earlier, later, SyncMerge.Preference.LATER));
+        JSONObject payment = Ledger.require(merged, "payments", id);
+        assertEquals("Bank", payment.getString("notes"));
+        assertEquals(70_000, payment.getLong("amount"));
+        assertEquals("2026-02", Ledger.allocations(payment).get(0).getString("month"));
+        assertEquals(70_000, Ledger.allocations(payment).get(0).getLong("amount"));
     }
 
     private JSONObject firstTenant(JSONObject state) throws Exception {

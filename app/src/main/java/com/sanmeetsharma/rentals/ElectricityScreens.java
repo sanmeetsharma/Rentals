@@ -129,7 +129,7 @@ final class ElectricityScreens {
             if (provider.has("due")) app.info("Bill due " + date(provider.optString("due")));
         }
 
-        app.section("Payments", "Record payment", () -> recordPayment(bill));
+        app.section("Payments", "Record payment", () -> editPayment(bill, null));
         List<JSONObject> payments = Ledger.rows(bill, "payments");
         payments.sort(Comparator.comparing((JSONObject payment) -> payment.optString("date")).reversed());
         if (payments.isEmpty()) app.info("No payments recorded.");
@@ -138,10 +138,11 @@ final class ElectricityScreens {
             JSONObject proof = payment.optJSONObject("proof");
             String notes = payment.optString("notes");
             app.card(Ledger.money(payment.optLong("amount")), date(payment.optString("date"))
-                            + (notes.isEmpty() ? "" : "\n" + notes), "", null,
-                    proof == null ? "Attach proof" : "View proof", proof == null
+                            + (notes.isEmpty() ? "" : "\n" + notes) + (proof == null ? "\nAttach proof" : "\nView proof"),
+                    "", proof == null
                             ? () -> app.library().paymentProofPicker(bill.optString("id"), id)
-                            : () -> app.library().paymentProofMenu(proof, bill.optString("id"), id));
+                            : () -> app.library().paymentProofMenu(proof, bill.optString("id"), id),
+                    "Edit", () -> editPayment(bill, payment));
         }
 
         app.section("Bill document", "", null);
@@ -182,56 +183,92 @@ final class ElectricityScreens {
 
     private void editBill(JSONObject bill) {
         MainActivity.Form form = app.new Form(bill == null ? "Add electricity bill" : "Edit electricity bill");
-        EditText month = form.field("Billing month (YYYY-MM)", bill == null ? YearMonth.from(Ledger.today()).toString()
-                : bill.optString("month"), TEXT);
+        CalendarField month = form.monthField("Billing month", bill == null ? YearMonth.from(Ledger.today()).toString()
+                : bill.optString("month"), false);
+        String unitConsumer = app.unit(app.state).optString("consumer");
+        EditText consumerId = form.field("HPSEBL consumer ID", bill == null ? unitConsumer
+                : bill.optString("consumer", unitConsumer), NUMBER);
         EditText amount = form.field("Bill amount (₹), optional", bill != null && Electricity.hasAmount(bill)
                 ? Ledger.amountInput(Electricity.amount(bill)) : "", MONEY);
         EditText notes = form.field("Notes", bill == null ? "" : bill.optString("notes"), NOTES);
+        Runnable delete = bill == null ? null : () -> app.confirmDelete("Delete electricity bill?",
+                "This removes the saved bill, its payments, and attachments.", root -> {
+                    JSONObject unit = app.unit(root);
+                    JSONObject record = Ledger.require(unit, "bills", bill.optString("id"));
+                    checkEdit(bill, record, "month", "consumer", "amount", "notes");
+                    Electricity.excludeFromImport(unit, record.optString("consumer", unit.optString("consumer")),
+                            record.optString("month"));
+                    Ledger.delete(unit, "bills", record.optString("id"));
+                });
         form.show("Save bill", () -> {
-            String period = parseMonth(value(month)).toString();
+            String period = month.month().toString();
+            String consumer = value(consumerId);
+            if (!consumer.isEmpty() && !consumer.matches("[0-9]{1,24}")) {
+                throw new IllegalArgumentException("Enter a valid numeric consumer ID.");
+            }
             String entered = value(amount);
             long paise = entered.isEmpty() || entered.matches("0+(\\.0{1,2})?") ? 0 : Ledger.paise(entered);
             String[] id = {bill == null ? "" : bill.optString("id")};
             app.mutate(root -> {
                 JSONObject unit = app.unit(root);
-                String consumer = bill == null ? unit.optString("consumer") : bill.optString("consumer", unit.optString("consumer"));
-                if ((bill == null || !period.equals(bill.optString("month")))
-                        && Electricity.matchingBill(unit, consumer, period, "") != null) {
+                JSONObject record = bill == null ? null : Ledger.require(unit, "bills", id[0]);
+                checkEdit(bill, record, "month", "consumer", "amount", "notes");
+                String previousConsumer = record == null ? "" : record.optString("consumer", unit.optString("consumer"));
+                String previousMonth = record == null ? "" : record.optString("month");
+                boolean moved = record != null && (!period.equals(previousMonth) || !consumer.equals(previousConsumer));
+                JSONObject matching = Electricity.matchingBill(unit, consumer, period, "");
+                if ((record == null || moved) && matching != null && matching != record) {
                     throw new IllegalArgumentException("A bill already exists for that month and consumer ID.");
                 }
-                JSONObject record = bill == null ? Ledger.create(unit, "bills") : Ledger.require(unit, "bills", id[0]);
-                checkEdit(bill, record, "month", "amount", "notes");
-                record.put("month", period).put("notes", value(notes));
-                if (bill == null) record.put("consumer", consumer);
+                if (record == null) record = Ledger.create(unit, "bills");
+                if (moved) {
+                    Electricity.excludeFromImport(unit, previousConsumer, previousMonth);
+                    record.remove("invoice");
+                    record.remove("providerAmount");
+                }
+                Electricity.allowImport(unit, consumer, period);
+                record.put("month", period).put("consumer", consumer).put("notes", value(notes));
                 if (entered.isEmpty()) record.remove("amount");
                 else record.put("amount", paise);
                 id[0] = record.optString("id");
             });
             if (bill == null) app.bill(id[0]);
-        });
+        }, delete);
     }
 
-    private void recordPayment(JSONObject bill) {
+    private void editPayment(JSONObject bill, JSONObject existing) {
         String billId = bill.optString("id");
-        MainActivity.Form form = app.new Form("Record electricity payment");
-        long balance = Electricity.amount(bill) - Electricity.recorded(bill);
-        EditText amount = form.field("Amount paid (₹)", balance > 0 ? Ledger.amountInput(balance) : "", MONEY);
-        EditText received = form.dateField("Payment date", Ledger.today().toString(), false);
-        EditText notes = form.field("Notes or payment reference", "", NOTES);
+        MainActivity.Form form = app.new Form(existing == null ? "Record electricity payment" : "Edit electricity payment");
+        long initial = existing == null ? Electricity.amount(bill) - Electricity.recorded(bill) : existing.optLong("amount");
+        EditText amount = form.field("Amount paid (₹)", initial > 0 ? Ledger.amountInput(initial) : "", MONEY);
+        String date = existing == null ? "" : existing.optString("date");
+        CalendarField received = form.dateField("Payment date", date.isEmpty() ? Ledger.today().toString() : date,
+                false, Ledger.today());
+        EditText notes = form.field("Notes or payment reference", existing == null ? "" : existing.optString("notes"), NOTES);
+        Runnable delete = existing == null ? null : () -> app.confirmDelete("Delete electricity payment?",
+                "This removes the recorded payment and its proof.", root -> {
+                    JSONObject current = Ledger.require(app.unit(root), "bills", billId);
+                    String id = existing.optString("id");
+                    checkEdit(existing, Ledger.require(current, "payments", id), "amount", "date", "notes");
+                    Ledger.delete(current, "payments", id);
+                });
         String[] proofFor = {""};
         form.show("Save payment", () -> {
             long paid = Ledger.paise(value(amount));
-            LocalDate day = parseDate(value(received));
+            LocalDate day = received.date();
             if (day.isAfter(Ledger.today())) throw new IllegalArgumentException("Payment date cannot be in the future.");
             app.mutate(root -> {
-                JSONObject payment = Ledger.create(Ledger.require(app.unit(root), "bills", billId), "payments");
+                JSONObject current = Ledger.require(app.unit(root), "bills", billId);
+                JSONObject payment = existing == null ? Ledger.create(current, "payments")
+                        : Ledger.require(current, "payments", existing.optString("id"));
+                checkEdit(existing, payment, "amount", "date", "notes");
                 payment.put("amount", paid).put("date", day.toString()).put("notes", value(notes));
                 proofFor[0] = payment.optString("id");
             });
-            app.showPrivateDialog(new android.app.AlertDialog.Builder(app)
+            if (existing == null) app.showPrivateDialog(new android.app.AlertDialog.Builder(app)
                     .setTitle("Payment recorded").setMessage("Attach a receipt or screenshot?")
                     .setPositiveButton("Attach proof", (dialog, which) -> app.library().paymentProofPicker(billId, proofFor[0]))
                     .setNegativeButton("Later", null));
-        });
+        }, delete);
     }
 }

@@ -9,7 +9,6 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 
@@ -109,22 +108,15 @@ public final class HpseblActivity extends SecureActivity {
 
     private void saveDialog(Source source, boolean page) {
         if (saving) return;
-        EditText month = new EditText(this);
-        month.setSingleLine(true);
-        month.setHint("YYYY-MM");
-        month.setText(YearMonth.from(Ledger.today()).toString());
+        CalendarField month = new CalendarField(this, "Billing month", Ledger.today().withDayOfMonth(1),
+                true, false, CalendarField.MAX);
+        LinearLayout fields = ui.vertical();
+        fields.setPadding(ui.dp(22), ui.dp(8), ui.dp(22), ui.dp(8));
+        fields.addView(month.view());
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Save electricity bill")
-                .setMessage(page ? "Check that the page shows your bill and enter its billing month." : "Enter the billing month.")
-                .setView(month).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
+                .setMessage(page ? "Check that the page shows your bill and select its billing month." : "Select the billing month.")
+                .setView(fields).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-            final YearMonth billMonth;
-            try {
-                billMonth = YearMonth.parse(month.getText().toString().trim());
-                if (billMonth.getYear() < 1900 || billMonth.getYear() > 2100) throw new IllegalArgumentException();
-            } catch (RuntimeException error) {
-                month.setError("Enter a month such as 2026-12.");
-                return;
-            }
             Source selected = source;
             if (page) {
                 try {
@@ -136,7 +128,7 @@ public final class HpseblActivity extends SecureActivity {
                 }
             }
             dialog.dismiss();
-            save(billMonth, selected);
+            save(month.month(), selected);
         }));
         showPrivateDialog(dialog);
     }
@@ -159,6 +151,7 @@ public final class HpseblActivity extends SecureActivity {
                                 bill = Ledger.create(unit, "bills").put("month", month.toString()).put("consumer", consumer);
                             }
                             if (bill.has("doc")) throw new IOException("This bill already has a file.");
+                            Electricity.allowImport(unit, consumer, month.toString());
                             bill.put("doc", doc);
                         });
                 ok = true;

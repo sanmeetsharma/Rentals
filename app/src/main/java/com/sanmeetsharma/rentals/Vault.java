@@ -145,9 +145,7 @@ final class Vault {
             if (!new File(folder, path).isFile()) throw new IOException("Sync attachment is missing.");
         }
         writeState(replacement);
-        for (String path : attachments(current)) {
-            if (!retained.contains(path)) new AtomicFile(new File(folder, path)).delete();
-        }
+        deleteRemovedAttachments(attachments(current), retained);
     }
 
     private JSONObject checkSyncView(SyncView expected) throws Exception {
@@ -184,15 +182,20 @@ final class Vault {
         byte[] bytes = limited(input, MAX_FILE);
         if (bytes.length == 0) throw new IOException("The file is empty.");
         write(asset, encrypt(dataKey, path, bytes));
+        Set<String> previous;
+        Set<String> retained;
         try {
             JSONObject state = read();
+            previous = attachments(state);
             JSONObject attachment = new JSONObject().put("blob", id).put("name", name).put("mime", mime);
             change.apply(state, attachment);
+            retained = attachments(state);
             writeState(state);
         } catch (Exception error) {
             new AtomicFile(asset).delete();
             throw error;
         }
+        deleteRemovedAttachments(previous, retained);
     }
 
     synchronized byte[] attachment(String id) throws Exception {
@@ -201,12 +204,17 @@ final class Vault {
         return decrypt(dataKey, path, readFile(new File(folder, path), MAX_FILE + 28));
     }
 
-    synchronized void remove(Change change, String id) throws Exception {
+    synchronized void remove(Change change) throws Exception {
         JSONObject state = read();
+        Set<String> previous = attachments(state);
         change.apply(state);
         writeState(state);
-        if (validId(id) && !attachments(state).contains(blobName(id))) {
-            new AtomicFile(new File(folder, blobName(id))).delete();
+        deleteRemovedAttachments(previous, attachments(state));
+    }
+
+    private void deleteRemovedAttachments(Set<String> previous, Set<String> retained) {
+        for (String path : previous) {
+            if (!retained.contains(path)) new AtomicFile(new File(folder, path)).delete();
         }
     }
 

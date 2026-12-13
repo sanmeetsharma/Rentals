@@ -9,6 +9,53 @@ import java.time.YearMonth;
 import static org.junit.Assert.*;
 
 public class LedgerTest {
+    @Test public void editsAnExistingReceiptWithoutCountingItTwice() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-01-01");
+        Ledger.create(tenant, "rates").put("month", "2026-01").put("amount", 100_000);
+        YearMonth january = YearMonth.of(2026, 1);
+        LocalDate received = january.atDay(10);
+        JSONObject receipt = Ledger.recordPayment(tenant, received, january, 80_000, "Transfer", received);
+        JSONObject second = Ledger.recordPayment(tenant, received, january, 50_000, "Cash", received);
+        String id = receipt.getString("id");
+
+        Ledger.editPayment(tenant, receipt, received, january, 60_000, "Corrected", received);
+
+        assertEquals(id, receipt.getString("id"));
+        assertEquals(2, Ledger.rows(tenant, "payments").size());
+        assertEquals(80_000, Ledger.charge(null, null, tenant, january).paid());
+        assertEquals(30_000, Ledger.charge(null, null, tenant, january.plusMonths(1)).paid());
+        assertEquals(50_000, second.getLong("amount"));
+        Ledger.delete(tenant, "payments", id);
+        assertEquals(20_000, Ledger.charge(null, null, tenant, january).paid());
+    }
+
+    @Test public void editingLegacyReceiptDetailsKeepsItsMonthAllocation() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-01-01");
+        YearMonth february = YearMonth.of(2026, 2);
+        JSONObject receipt = Ledger.create(tenant, "payments").put("month", february.toString()).put("amount", 40_000);
+        LocalDate day = february.atDay(7);
+        Ledger.editPayment(tenant, receipt, day, Ledger.paymentStartingMonth(receipt), 40_000, "Updated note", day);
+        assertEquals("2026-02", receipt.getString("month"));
+        assertEquals("2026-02-07", receipt.getString("date"));
+        assertEquals(40_000, Ledger.charge(null, null, tenant, february).paid());
+    }
+
+    @Test public void changesAndDeletesRentRatesWithoutOrphaningPayments() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-01-01");
+        YearMonth first = YearMonth.of(2026, 1);
+        JSONObject initial = Ledger.create(tenant, "rates").put("month", first.toString()).put("amount", 100_000);
+        LocalDate paid = first.atDay(2);
+        JSONObject receipt = Ledger.recordPayment(tenant, paid, first, 80_000, "", paid);
+        assertThrows(IllegalArgumentException.class, () -> Ledger.changeRate(tenant, initial, first, 60_000, paid));
+        assertThrows(IllegalArgumentException.class, () -> Ledger.changeRate(tenant, initial, null, 0, paid));
+        Ledger.changeRate(tenant, initial, first, 90_000, paid);
+        JSONObject revised = Ledger.require(tenant, "rates", initial.getString("id"));
+        assertEquals(10_000, Ledger.charge(null, null, tenant, first).balance());
+        Ledger.delete(tenant, "payments", receipt.getString("id"));
+        Ledger.changeRate(tenant, revised, null, 0, paid);
+        assertEquals(0, Ledger.charge(null, null, tenant, first).rent());
+    }
+
     @Test public void calculatesPartialPaymentsAndClampsShortMonths() throws Exception {
         JSONObject tenant = new JSONObject().put("start", "2026-01-20").put("end", "2026-03-12").put("dueDay", 31);
         Ledger.create(tenant, "rates").put("month", "2026-01").put("amount", 900_000);

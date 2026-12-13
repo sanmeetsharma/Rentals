@@ -27,6 +27,8 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
+import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -42,33 +44,32 @@ final class Library {
     private static final int SECRET = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
     private final MainActivity app;
 
-    private String kind = "";
-    private String property = "";
-    private String unit = "";
-    private String tenant = "";
-    private String bill = "";
-    private String payment = "";
+    private AttachmentTarget destination;
+    private String replacingBlob = "";
     private File install;
 
     Library(MainActivity app, Bundle saved) {
         this.app = app;
         if (saved == null) return;
-        kind = saved.getString("attachKind", "");
-        property = saved.getString("attachProperty", "");
-        unit = saved.getString("attachUnit", "");
-        tenant = saved.getString("attachTenant", "");
-        bill = saved.getString("attachBill", "");
-        payment = saved.getString("attachPayment", "");
+        String kind = saved.getString("attachKind", "");
+        if (!kind.isEmpty()) {
+            destination = new AttachmentTarget(kind, saved.getString("attachProperty", ""), saved.getString("attachUnit", ""),
+                    saved.getString("attachTenant", ""), saved.getString("attachBill", ""), saved.getString("attachPayment", ""));
+        }
+        replacingBlob = saved.getString("attachReplacement", "");
         if (saved.getBoolean("install")) install = new File(app.getCacheDir(), "updates/Rentals.apk");
     }
 
     void saveState(Bundle out) {
-        out.putString("attachKind", kind);
-        out.putString("attachProperty", property);
-        out.putString("attachUnit", unit);
-        out.putString("attachTenant", tenant);
-        out.putString("attachBill", bill);
-        out.putString("attachPayment", payment);
+        if (destination != null) {
+            out.putString("attachKind", destination.kind());
+            out.putString("attachProperty", destination.property());
+            out.putString("attachUnit", destination.unit());
+            out.putString("attachTenant", destination.tenant());
+            out.putString("attachBill", destination.bill());
+            out.putString("attachPayment", destination.payment());
+        }
+        out.putString("attachReplacement", replacingBlob);
         out.putBoolean("install", install != null);
     }
 
@@ -200,20 +201,20 @@ final class Library {
     }
 
     void attachmentPicker(String type, String billId) {
-        attachmentPicker(type, billId, "");
+        attachmentPicker(target(type, billId, ""), "");
     }
 
     void paymentProofPicker(String billId, String paymentId) {
-        attachmentPicker("bill-proof", billId, paymentId);
+        attachmentPicker(target("bill-proof", billId, paymentId), "");
     }
 
-    private void attachmentPicker(String type, String billId, String paymentId) {
-        kind = type;
-        property = app.propertyId;
-        unit = app.unitId;
-        tenant = app.tenantId;
-        bill = billId;
-        payment = paymentId;
+    private AttachmentTarget target(String type, String billId, String paymentId) {
+        return new AttachmentTarget(type, app.propertyId, app.unitId, app.tenantId, billId, paymentId);
+    }
+
+    private void attachmentPicker(AttachmentTarget target, String replacement) {
+        destination = target;
+        replacingBlob = replacement;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "application/pdf"});
         picker(intent, ATTACH);
@@ -234,7 +235,7 @@ final class Library {
         }
         if (result != Activity.RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        if (request == ATTACH) attach(uri, kind, property, unit, tenant, bill, payment);
+        if (request == ATTACH && destination != null) attach(uri, destination, replacingBlob);
         if (request == BACKUP || request == RESTORE) passphrase(uri, request == RESTORE);
     }
 
@@ -273,8 +274,8 @@ final class Library {
         });
     }
 
-    private void attach(Uri uri, String target, String p, String u, String t, String b, String paid) {
-        app.background("File attached to the encrypted vault.", () -> {
+    private void attach(Uri uri, AttachmentTarget target, String replacement) {
+        app.background(replacement.isEmpty() ? "File attached to the encrypted vault." : "Attachment replaced.", () -> {
             try (InputStream source = app.getContentResolver().openInputStream(uri)) {
                 if (source == null) throw new java.io.IOException();
                 BufferedInputStream input = new BufferedInputStream(source);
@@ -287,24 +288,8 @@ final class Library {
                     mime = "application/pdf";
                 } else if (mime == null || !mime.startsWith("image/")) throw new java.io.IOException();
                 app.vault.attach(filename(uri), mime, input, (state, doc) -> {
-                    JSONObject property = Ledger.require(state, "properties", p);
-                    doc.put("id", Vault.id()).put("added", Ledger.today().toString());
-                    if ("property".equals(target)) {
-                        Ledger.array(property, "documents").put(doc);
-                    } else {
-                        JSONObject unit = Ledger.require(property, "units", u);
-                        if ("bill".equals(target)) {
-                            JSONObject bill = Ledger.require(unit, "bills", b);
-                            if (bill.has("doc")) throw new IllegalArgumentException("This bill already has a file.");
-                            bill.put("doc", doc);
-                        } else if ("bill-proof".equals(target)) {
-                            JSONObject payment = Ledger.require(Ledger.require(unit, "bills", b), "payments", paid);
-                            if (payment.has("proof")) throw new IllegalArgumentException("This payment already has proof.");
-                            payment.put("proof", doc);
-                        } else if ("tenant".equals(target)) {
-                            Ledger.array(Ledger.require(unit, "tenants", t), "documents").put(doc);
-                        } else throw new IllegalArgumentException("Unknown destination.");
-                    }
+                    doc.put("added", Ledger.today().toString());
+                    target.save(state, replacement, doc);
                 });
             }
         });
@@ -335,34 +320,102 @@ final class Library {
     }
 
     private void documentMenu(JSONObject doc, String target, String bill, String payment) {
-        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle(doc.optString("name")).setNegativeButton("Close", null)
-                .setPositiveButton("Preview", (d, w) -> preview(doc))
-                .setNeutralButton("Remove", (d, w) -> app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Remove attachment?")
-                        .setMessage("This removes the file from the current vault.")
-                        .setNegativeButton("Cancel", null).setPositiveButton("Remove", (confirm, ignored) -> {
-                            try {
-                                app.vault.remove(state -> {
-                                    if ("bill".equals(target)) removeFile(Ledger.require(app.unit(state), "bills", bill), "doc", doc);
-                                    else if ("bill-proof".equals(target)) {
-                                        JSONObject paid = Ledger.require(Ledger.require(app.unit(state), "bills", bill), "payments", payment);
-                                        removeFile(paid, "proof", doc);
-                                    } else Ledger.delete("tenant".equals(target) ? app.tenant(state) : app.property(state),
-                                                "documents", doc.optString("id"));
-                                }, doc.optString("blob"));
-                                app.refresh();
-                                app.recordsChanged();
-                            } catch (Exception error) {
-                                app.notice("Could not remove the attachment.");
-                            }
-                        }))));
+        AttachmentTarget location = target(target, bill, payment);
+        String blob = doc.optString("blob");
+        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle(doc.optString("name"))
+                .setItems(new String[]{"Preview", "Rename", "Replace file", "Delete"}, (dialog, action) -> {
+                    switch (action) {
+                        case 0 -> preview(doc);
+                        case 1 -> rename(doc, location);
+                        case 2 -> attachmentPicker(location, blob);
+                        case 3 -> app.confirmDelete("Delete attachment?", "This removes the file from your vault.",
+                                state -> location.delete(state, blob));
+                    }
+                }).setNegativeButton("Close", null));
     }
 
-    private static void removeFile(JSONObject owner, String field, JSONObject doc) {
-        JSONObject current = owner.optJSONObject(field);
-        if (current == null || !doc.optString("blob").equals(current.optString("blob"))) {
-            throw new IllegalArgumentException("This attachment changed.");
+    private void rename(JSONObject doc, AttachmentTarget target) {
+        MainActivity.Form form = app.new Form("Rename attachment");
+        EditText name = form.field("File name", doc.optString("name"), TEXT);
+        form.show("Save name", () -> {
+            String label = required(name, "a file name");
+            if (label.length() > 180) throw new IllegalArgumentException("Use a file name up to 180 characters.");
+            app.mutate(state -> {
+                JSONObject current = target.document(target.owner(state), doc.optString("blob"));
+                checkEdit(doc, current, "name");
+                current.put("name", label);
+            });
+        });
+    }
+
+    private record AttachmentTarget(String kind, String property, String unit, String tenant, String bill, String payment) {
+        private JSONObject owner(JSONObject state) {
+            JSONObject p = Ledger.require(state, "properties", property);
+            if ("property".equals(kind)) return p;
+            JSONObject u = Ledger.require(p, "units", unit);
+            if ("tenant".equals(kind)) return Ledger.require(u, "tenants", tenant);
+            JSONObject statement = Ledger.require(u, "bills", bill);
+            return "bill-proof".equals(kind) ? Ledger.require(statement, "payments", payment) : statement;
         }
-        owner.remove(field);
+
+        private String single() {
+            return switch (kind) {
+                case "bill" -> "doc";
+                case "bill-proof" -> "proof";
+                default -> "";
+            };
+        }
+
+        private static int index(JSONObject owner, String blob) {
+            JSONArray docs = owner.optJSONArray("documents");
+            if (docs != null) {
+                for (int i = 0; i < docs.length(); i++) {
+                    JSONObject doc = docs.optJSONObject(i);
+                    if (doc != null && blob.equals(doc.optString("blob"))) return i;
+                }
+            }
+            throw new IllegalArgumentException("This attachment changed or was deleted.");
+        }
+
+        private JSONObject document(JSONObject owner, String blob) {
+            if (single().isEmpty()) {
+                int position = index(owner, blob);
+                return owner.optJSONArray("documents").optJSONObject(position);
+            }
+            JSONObject current = owner.optJSONObject(single());
+            if (current == null || !blob.equals(current.optString("blob"))) {
+                throw new IllegalArgumentException("This attachment changed or was deleted.");
+            }
+            return current;
+        }
+
+        private void save(JSONObject state, String replacement, JSONObject doc) throws JSONException {
+            JSONObject owner = owner(state);
+            if (replacement.isEmpty()) {
+                doc.put("id", Vault.id());
+                if (single().isEmpty()) Ledger.array(owner, "documents").put(doc);
+                else {
+                    if (owner.has(single())) throw new IllegalArgumentException("An attachment already exists.");
+                    owner.put(single(), doc);
+                }
+            } else {
+                JSONObject current = document(owner, replacement);
+                if (current.has("id")) doc.put("id", current.optString("id"));
+                if (single().isEmpty()) Ledger.array(owner, "documents").put(index(owner, replacement), doc);
+                else owner.put(single(), doc);
+            }
+        }
+
+        private void delete(JSONObject state, String blob) {
+            JSONObject owner = owner(state);
+            if (single().isEmpty()) {
+                int position = index(owner, blob);
+                owner.optJSONArray("documents").remove(position);
+            } else {
+                document(owner, blob);
+                owner.remove(single());
+            }
+        }
     }
 
     private void preview(JSONObject doc) {

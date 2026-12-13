@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 final class Ledger {
     static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
@@ -111,15 +112,7 @@ final class Ledger {
         LocalDate end = endText.isEmpty() ? LocalDate.MAX : LocalDate.parse(endText);
         if (month.isBefore(YearMonth.from(start)) || month.isAfter(YearMonth.from(end))) return null;
 
-        long rent = 0;
-        YearMonth effective = null;
-        for (JSONObject change : rows(tenant, "rates")) {
-            YearMonth from = YearMonth.parse(change.optString("month"));
-            if (!from.isAfter(month) && (effective == null || !from.isBefore(effective))) {
-                rent = change.optLong("amount");
-                effective = from;
-            }
-        }
+        long rent = rentForMonth(rows(tenant, "rates"), month);
         LocalDate due = month.atDay(Math.min(tenant.optInt("dueDay", 1), month.lengthOfMonth()));
         if (due.isBefore(start)) due = start;
         if (due.isAfter(end)) due = end;
@@ -132,8 +125,13 @@ final class Ledger {
     }
 
     private static Map<String, Long> paidByMonth(JSONObject tenant) {
+        return paidByMonth(tenant, null);
+    }
+
+    private static Map<String, Long> paidByMonth(JSONObject tenant, JSONObject excluded) {
         Map<String, Long> amounts = new HashMap<>();
         for (JSONObject payment : rows(tenant, "payments")) {
+            if (payment == excluded) continue;
             for (JSONObject allocation : allocations(payment)) {
                 amounts.merge(allocation.optString("month"), allocation.optLong("amount"), Long::sum);
             }
@@ -161,13 +159,37 @@ final class Ledger {
 
     static JSONObject recordPayment(JSONObject tenant, LocalDate received, YearMonth startingMonth, long amount,
                                     String notes, LocalDate today) throws JSONException {
+        return savePayment(tenant, null, received, startingMonth, amount, notes, today);
+    }
+
+    static YearMonth paymentStartingMonth(JSONObject payment) {
+        String start = payment.optString("applyFrom", payment.optString("month"));
+        if (!payment.has("applyFrom") && start.isEmpty()) {
+            List<JSONObject> covered = allocations(payment);
+            if (!covered.isEmpty()) start = covered.get(0).optString("month");
+        }
+        return start.isEmpty() ? null : YearMonth.parse(start);
+    }
+
+    static void editPayment(JSONObject tenant, JSONObject payment, LocalDate received, YearMonth startingMonth,
+                            long amount, String notes, LocalDate today) throws JSONException {
+        savePayment(tenant, payment, received, startingMonth, amount, notes, today);
+    }
+
+    private static JSONObject savePayment(JSONObject tenant, JSONObject payment, LocalDate received,
+                                          YearMonth startingMonth, long amount, String notes, LocalDate today)
+            throws JSONException {
         if (received.isAfter(today)) throw new IllegalArgumentException("Payment date cannot be in the future.");
         if (amount <= 0) throw new IllegalArgumentException("Enter a positive payment amount.");
+        if (payment != null && payment.optLong("amount") == amount
+                && Objects.equals(paymentStartingMonth(payment), startingMonth)) {
+            return payment.put("date", received.toString()).put("notes", notes);
+        }
         YearMonth first = startingMonth == null ? firstMonth(tenant) : startingMonth;
         if (charge(null, null, tenant, first, 0) == null) {
             throw new IllegalArgumentException("Choose a starting month within the tenancy.");
         }
-        Map<String, Long> amounts = paidByMonth(tenant);
+        Map<String, Long> amounts = paidByMonth(tenant, payment);
         JSONArray allocations = new JSONArray();
         long remaining = amount;
         YearMonth last = YearMonth.of(2100, 12);
@@ -180,8 +202,53 @@ final class Ledger {
             allocations.put(new JSONObject().put("month", key).put("amount", allocated));
             remaining -= allocated;
         }
-        return create(tenant, "payments").put("date", received.toString()).put("amount", amount)
-                .put("notes", notes).put("allocations", allocations);
+        JSONObject receipt = payment == null ? create(tenant, "payments") : payment;
+        receipt.remove("month");
+        return receipt.put("date", received.toString()).put("amount", amount).put("notes", notes)
+                .put("applyFrom", startingMonth == null ? "" : startingMonth.toString()).put("allocations", allocations);
+    }
+
+    static void changeRate(JSONObject tenant, JSONObject existing, YearMonth effective, long amount, LocalDate recorded)
+            throws JSONException {
+        List<JSONObject> previous = rows(tenant, "rates");
+        List<JSONObject> updated = new ArrayList<>(previous);
+        int index = existing == null ? updated.size() : updated.indexOf(existing);
+        if (index < 0) throw new IllegalArgumentException("This rent change no longer exists.");
+        if (effective == null) {
+            updated.remove(index);
+        } else {
+            if (charge(null, null, tenant, effective, 0) == null) {
+                throw new IllegalArgumentException("Choose a month within the tenancy.");
+            }
+            if (amount <= 0) throw new IllegalArgumentException("Enter a positive rent amount.");
+            JSONObject rate = existing == null
+                    ? new JSONObject().put("id", Vault.id()).put("recorded", recorded.toString())
+                    : new JSONObject(existing.toString());
+            rate.put("month", effective.toString()).put("amount", amount);
+            if (existing == null) updated.add(rate);
+            else updated.set(index, rate);
+        }
+        for (Map.Entry<String, Long> payment : paidByMonth(tenant).entrySet()) {
+            YearMonth month = YearMonth.parse(payment.getKey());
+            long after = rentForMonth(updated, month);
+            if (after < payment.getValue() && after < rentForMonth(previous, month)) {
+                throw new IllegalArgumentException("Adjust the recorded rent payments for " + month + " before reducing its rent.");
+            }
+        }
+        tenant.put("rates", new JSONArray(updated));
+    }
+
+    private static long rentForMonth(List<JSONObject> rates, YearMonth month) {
+        long rent = 0;
+        YearMonth effective = null;
+        for (JSONObject change : rates) {
+            YearMonth from = YearMonth.parse(change.optString("month"));
+            if (!from.isAfter(month) && (effective == null || !from.isBefore(effective))) {
+                rent = change.optLong("amount");
+                effective = from;
+            }
+        }
+        return rent;
     }
 
     private static YearMonth firstMonth(JSONObject tenant) {

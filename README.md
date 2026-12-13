@@ -8,6 +8,8 @@ Download **Rentals.apk** from the [latest private release](https://github.com/sa
 
 ## Manage rentals
 
+- Tap date fields to open a calendar. Billing months, rent months, and rent changes use a month and year picker.
+- Open **Edit** on a saved record to change or delete it. Attachments have their own menu for renaming, replacing, or deleting a file. Deleting a floor moves its rentals to **Unassigned rentals**.
 - Add a property and its floors, then assign rooms, apartments and shops to a floor. Existing rentals appear under **Unassigned rentals** until you move them using **Edit**. Attach PDFs and photos from the device or Google Drive.
 - Add a tenancy with the tenant’s name, phone, occupation, household size, tenancy dates, notes, monthly rent and due day. Attach an agreed ID document such as a masked Aadhaar copy with the QR code covered. Ending a tenancy preserves its payments, rent changes and documents.
 - Use **Record payment** on a tenant’s page or in the **Rent ledger**. Enter the date the money arrived and leave the starting month blank to clear the oldest balance first. Pick a starting month to direct a payment to a particular period. The receipt lists all arrears and advance allocations. You can send rent reminders through SMS or WhatsApp from a monthly charge.
