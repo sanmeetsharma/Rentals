@@ -46,6 +46,7 @@ public final class MainActivity extends SecureActivity {
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("MMMM uuuu", Locale.ENGLISH);
     private static final String[] TABS = {"Overview", "Properties", "Rent", "Settings"};
     private static final String[] ICONS = {"⌂", "▤", "₹", "⚙"};
+    private enum History { NONE, RENT, ELECTRICITY }
 
     Vault vault;
     JSONObject state;
@@ -56,7 +57,10 @@ public final class MainActivity extends SecureActivity {
     String tenantId = "";
     String billId = "";
     boolean editingTenant;
+    boolean tenantDetailsExpanded;
     boolean busy;
+    private History history = History.NONE;
+    private String rentHistoryTenantId = "";
 
     private RentalScreens rental;
     private Library library;
@@ -84,6 +88,9 @@ public final class MainActivity extends SecureActivity {
             tenantId = saved.getString("tenant", "");
             billId = saved.getString("bill", "");
             editingTenant = saved.getBoolean("editingTenant");
+            tenantDetailsExpanded = saved.getBoolean("tenantDetailsExpanded");
+            history = History.valueOf(saved.getString("history", History.NONE.name()));
+            rentHistoryTenantId = saved.getString("rentHistoryTenant", "");
         } else if (getIntent().getBooleanExtra("rent", false)) {
             tab = 2;
         }
@@ -123,6 +130,9 @@ public final class MainActivity extends SecureActivity {
         out.putString("tenant", tenantId);
         out.putString("bill", billId);
         out.putBoolean("editingTenant", editingTenant);
+        out.putBoolean("tenantDetailsExpanded", tenantDetailsExpanded);
+        out.putString("history", history.name());
+        out.putString("rentHistoryTenant", rentHistoryTenantId);
         library.saveState(out);
         googleAccount.saveState(out);
     }
@@ -195,6 +205,8 @@ public final class MainActivity extends SecureActivity {
         tenantId = "";
         billId = "";
         editingTenant = false;
+        tenantDetailsExpanded = false;
+        clearHistory();
         if (state == null) refresh();
         else render();
     }
@@ -206,23 +218,38 @@ public final class MainActivity extends SecureActivity {
         tenantId = "";
         billId = "";
         editingTenant = false;
+        tenantDetailsExpanded = false;
+        clearHistory();
         render();
     }
 
     void unit(String id) {
+        selectUnit(id);
+        render();
+    }
+
+    private void selectUnit(String id) {
         unitId = id;
         tenantId = "";
         billId = "";
         editingTenant = false;
-        render();
+        tenantDetailsExpanded = false;
+        clearHistory();
     }
 
     void tenant(String id) {
         if (editingTenant) hideKeyboard();
+        if (!tenantId.equals(id)) tenantDetailsExpanded = false;
         tenantId = id;
         billId = "";
         editingTenant = false;
+        clearHistory();
         render();
+    }
+
+    void addTenantTo(String rentalId) {
+        selectUnit(rentalId);
+        editTenant();
     }
 
     void editTenant() {
@@ -233,8 +260,25 @@ public final class MainActivity extends SecureActivity {
     void cancelTenantEdit() { back(); }
 
     void bill(String id) {
+        history = History.ELECTRICITY;
         billId = id;
         render();
+    }
+
+    void rentHistory(String id) {
+        history = History.RENT;
+        rentHistoryTenantId = id;
+        render();
+    }
+
+    void electricityHistory() {
+        history = History.ELECTRICITY;
+        render();
+    }
+
+    private void clearHistory() {
+        history = History.NONE;
+        rentHistoryTenantId = "";
     }
 
     JSONObject property(JSONObject root) { return Ledger.require(root, "properties", propertyId); }
@@ -247,6 +291,7 @@ public final class MainActivity extends SecureActivity {
             editingTenant = false;
             hideKeyboard();
         } else if (!billId.isEmpty()) billId = "";
+        else if (history != History.NONE) clearHistory();
         else if (!tenantId.isEmpty()) tenantId = "";
         else if (!unitId.isEmpty()) unitId = "";
         else if (!propertyId.isEmpty()) propertyId = "";
@@ -271,6 +316,8 @@ public final class MainActivity extends SecureActivity {
                 else if (unitId.isEmpty()) rental.property();
                 else if (editingTenant) rental.editTenant(tenantId.isEmpty() ? null : tenant(state));
                 else if (!billId.isEmpty()) rental.electricity.bill();
+                else if (history == History.ELECTRICITY) rental.electricity.history(unit(state));
+                else if (history == History.RENT) rental.rentHistory(Ledger.find(unit(state), "tenants", rentHistoryTenantId));
                 else if (tenantId.isEmpty()) rental.unit();
                 else rental.tenant();
             }
@@ -283,7 +330,8 @@ public final class MainActivity extends SecureActivity {
 
     void electricityRefreshed() {
         if (!canAccess() || state == null || vault == null) return;
-        if (!unitId.isEmpty() && tenantId.isEmpty() && !editingTenant) refresh();
+        if (!unitId.isEmpty() && !editingTenant
+                && (history == History.ELECTRICITY || (history == History.NONE && tenantId.isEmpty()))) refresh();
     }
 
     void recordsChanged() { driveSync.changed(); }
@@ -308,6 +356,7 @@ public final class MainActivity extends SecureActivity {
         if (unit == null) {
             unitId = "";
             editingTenant = false;
+            clearHistory();
         }
         if (Ledger.find(unit, "tenants", tenantId) == null) {
             if (!tenantId.isEmpty()) editingTenant = false;
@@ -357,6 +406,8 @@ public final class MainActivity extends SecureActivity {
             item.setSelected(i == tab);
             TextView icon = ui.text(ICONS[i], 21, i == tab ? Ui.GREEN : Ui.MUTED, true);
             TextView label = ui.text(TABS[i], 11, i == tab ? Ui.GREEN : Ui.MUTED, i == tab);
+            icon.setGravity(Gravity.CENTER);
+            label.setGravity(Gravity.CENTER);
             icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             item.addView(icon);
@@ -421,13 +472,13 @@ public final class MainActivity extends SecureActivity {
         body.addView(stats);
         section("Properties", "View all", () -> selectTab(1));
         if (properties.isEmpty()) {
-            empty("Add your first property", "Create a property to organise its rooms, shops, and documents.");
-            action("＋ Add property", () -> rental.editProperty(null));
+            empty("Add your first property", "Create a property to organise its rooms and shops.");
+            action("Add property", () -> rental.editProperty(null));
         } else {
             for (JSONObject property : properties.subList(0, Math.min(3, properties.size()))) {
                 String address = property.optString("address");
-                card(property.optString("name"), address.isEmpty() ? "Property" : address,
-                        "›", () -> property(property.optString("id")));
+                card(R.drawable.ic_property, property.optString("name"), address, "›",
+                        () -> property(property.optString("id")), "", null);
             }
             info(occupied + " of " + units + " rentals occupied");
         }
@@ -601,8 +652,18 @@ public final class MainActivity extends SecureActivity {
     }
 
     void card(String title, String subtitle, String right, Runnable callback, String action, Runnable onAction) {
+        card(0, title, subtitle, right, callback, action, onAction);
+    }
+
+    void card(int icon, String title, String subtitle, String right, Runnable callback, String action, Runnable onAction) {
         LinearLayout row = ui.horizontal();
         row.setPadding(ui.dp(14), ui.dp(13), ui.dp(14), ui.dp(13));
+        if (icon != 0) {
+            var badge = ui.iconBadge(icon, Ui.GREEN, Ui.SOFT);
+            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) badge.getLayoutParams();
+            params.setMarginEnd(ui.dp(11));
+            row.addView(badge, params);
+        }
         LinearLayout copy = ui.vertical();
         copy.addView(ui.text(title, 16, Ui.INK, true));
         if (!subtitle.isEmpty()) {

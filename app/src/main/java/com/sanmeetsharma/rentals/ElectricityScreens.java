@@ -2,9 +2,12 @@ package com.sanmeetsharma.rentals;
 
 import static com.sanmeetsharma.rentals.MainActivity.*;
 
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.graphics.Color;
 import android.net.Uri;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 
 import org.json.JSONObject;
 
@@ -76,19 +79,50 @@ final class ElectricityScreens {
         }
     }
 
-    void unit(JSONObject unit) {
-        String consumer = unit.optString("consumer");
-        app.section("Electricity bills", HpseblLatestBill.validConsumer(consumer) ? "Refresh" : "",
-                HpseblLatestBill.validConsumer(consumer) ? () -> refresh(consumer) : null);
-        if (consumer.isEmpty()) app.info("Add a consumer ID using Edit to check HPSEBL.");
-        else {
-            app.info("Consumer ID " + consumer);
-            app.info(providerSummary(unit));
+    void entry(JSONObject unit) {
+        List<JSONObject> bills = savedBills(unit);
+        if (bills.isEmpty()) {
+            editBill(null);
+            return;
         }
+        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Electricity bill entry")
+                .setItems(new String[]{"Add bill", "Record bill payment"}, (d, which) -> {
+                    if (which == 0) editBill(null);
+                    else if (bills.size() == 1) editPayment(bills.get(0), null);
+                    else {
+                        String[] months = bills.stream().map(bill -> monthLabel(bill.optString("month"))
+                                        + " · " + Electricity.localStatus(bill))
+                                .toArray(String[]::new);
+                        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Choose a bill")
+                                .setItems(months, (pick, index) -> editPayment(bills.get(index), null))
+                                .setNegativeButton("Cancel", null));
+                    }
+                }).setNegativeButton("Cancel", null));
+    }
 
+    private List<JSONObject> savedBills(JSONObject unit) {
         List<JSONObject> bills = Ledger.rows(unit, "bills");
         bills.sort(Comparator.comparing((JSONObject bill) -> bill.optString("month")).reversed());
-        if (bills.isEmpty()) app.info("No monthly electricity bills saved.");
+        return bills;
+    }
+
+    void history(JSONObject unit) {
+        String consumer = unit.optString("consumer");
+        app.heading("Bill history", unit.optString("name"), "Add bill", () -> editBill(null));
+        LinearLayout online = electricityPanel("HPSEBL", consumer.isEmpty()
+                ? "Add the consumer ID in the rental settings." : "Consumer ID " + consumer);
+        if (!consumer.isEmpty()) {
+            app.ui.gap(online, 7);
+            online.addView(app.ui.text(providerSummary(unit), 13, Ui.BLUE_SOFT, false));
+        }
+        if (HpseblLatestBill.validConsumer(consumer)) {
+            app.ui.gap(online, 10);
+            online.addView(app.ui.button("Refresh", 0, Ui.BLUE, Ui.BLUE_SOFT, () -> refresh(consumer)));
+        }
+        app.body.addView(online);
+        List<JSONObject> bills = savedBills(unit);
+        app.section("Saved bills", "", null);
+        if (bills.isEmpty()) app.info("No electricity bills saved.");
         for (JSONObject bill : bills) {
             JSONObject provider = Electricity.providerStatus(unit, bill);
             String details = Electricity.hasAmount(bill) ? Ledger.money(Electricity.amount(bill)) : "Bill amount unrecorded";
@@ -100,9 +134,8 @@ final class ElectricityScreens {
             app.card(monthLabel(bill.optString("month")), details, status, () -> app.bill(bill.optString("id")));
         }
 
-        app.body.addView(app.ui.button("Add bill", false, () -> editBill(null)));
         if (!consumer.isEmpty()) {
-            app.ui.gap(app.body, 7);
+            app.section("HPSEBL portal", "", null);
             app.card("HPSEBL bill viewer", "", "Open", () ->
                     app.startActivityForResult(new Intent(app, HpseblActivity.class)
                             .putExtra("consumer", consumer).putExtra("property", app.propertyId)
@@ -118,8 +151,12 @@ final class ElectricityScreens {
         String consumer = bill.optString("consumer", unit.optString("consumer"));
         app.heading(monthLabel(bill.optString("month")), consumer.isEmpty() ? unit.optString("name") : "Consumer ID " + consumer,
                 "Edit", () -> editBill(bill));
-        app.empty(Electricity.hasAmount(bill) ? Ledger.money(Electricity.amount(bill)) : "Amount unrecorded",
-                Electricity.localStatus(bill) + " in Rentals · " + Ledger.money(Electricity.recorded(bill)) + " recorded");
+        LinearLayout amount = electricityPanel("Electricity bill",
+                Electricity.hasAmount(bill) ? Ledger.money(Electricity.amount(bill)) : "Amount unrecorded");
+        app.ui.gap(amount, 7);
+        amount.addView(app.ui.text(Electricity.localStatus(bill) + " in Rentals · "
+                + Ledger.money(Electricity.recorded(bill)) + " recorded", 13, Ui.BLUE_SOFT, false));
+        app.body.addView(amount);
         if (!bill.optString("notes").isEmpty()) app.info(bill.optString("notes"));
 
         JSONObject provider = Electricity.providerStatus(unit, bill);
@@ -150,6 +187,16 @@ final class ElectricityScreens {
         if (document == null) app.body.addView(app.ui.button("Attach bill", false,
                 () -> app.library().attachmentPicker("bill", bill.optString("id"))));
         else app.library().documentCard(document, "bill", bill.optString("id"));
+    }
+
+    private LinearLayout electricityPanel(String label, String value) {
+        LinearLayout panel = app.ui.vertical();
+        panel.setPadding(app.ui.dp(16), app.ui.dp(15), app.ui.dp(16), app.ui.dp(15));
+        app.ui.backdrop(panel, 0xff3b6090, Ui.BLUE);
+        panel.addView(app.ui.text(label, 14, Ui.BLUE_SOFT, true));
+        app.ui.gap(panel, 5);
+        panel.addView(app.ui.text(value, 22, Color.WHITE, true));
+        return panel;
     }
 
     private String providerSummary(JSONObject unit) {

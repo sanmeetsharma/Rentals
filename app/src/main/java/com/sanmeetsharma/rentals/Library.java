@@ -36,6 +36,7 @@ import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
+import java.util.List;
 
 final class Library {
     private static final int ATTACH = 311;
@@ -210,6 +211,36 @@ final class Library {
         attachmentPicker(target("bill-proof", billId, paymentId), "");
     }
 
+    void propertyFiles(String propertyId) {
+        var location = new AttachmentTarget("property", propertyId, "", "", "", "");
+        attachmentList("Property files", location, () -> attachmentPicker(location, ""));
+    }
+
+    void tenantIds(String tenantId) {
+        var location = new AttachmentTarget("tenant", app.propertyId, app.unitId, tenantId, "", "");
+        attachmentList("Tenant ID", location, () -> app.showPrivateDialog(new AlertDialog.Builder(app)
+                .setTitle("Attach tenant ID")
+                .setMessage("Use an ID the tenant agreed to share. For Aadhaar, attach a masked copy with the QR code covered.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Choose file", (d, w) -> attachmentPicker(location, ""))));
+    }
+
+    private void attachmentList(String title, AttachmentTarget location, Runnable attach) {
+        List<JSONObject> files;
+        try {
+            files = Ledger.rows(location.owner(app.state), "documents");
+        } catch (IllegalArgumentException error) {
+            app.notice(error.getMessage());
+            return;
+        }
+        AlertDialog.Builder dialog = new AlertDialog.Builder(app).setTitle(title)
+                .setNegativeButton("Close", null).setPositiveButton("Attach", (d, w) -> attach.run());
+        if (files.isEmpty()) dialog.setMessage("No files attached.");
+        else dialog.setItems(files.stream().map(doc -> doc.optString("name")).toArray(String[]::new),
+                (d, which) -> documentMenu(files.get(which), location));
+        app.showPrivateDialog(dialog);
+    }
+
     private AttachmentTarget target(String type, String billId, String paymentId) {
         return new AttachmentTarget(type, app.propertyId, app.unitId, app.tenantId, billId, paymentId);
     }
@@ -322,7 +353,10 @@ final class Library {
     }
 
     private void documentMenu(JSONObject doc, String target, String bill, String payment) {
-        AttachmentTarget location = target(target, bill, payment);
+        documentMenu(doc, target(target, bill, payment));
+    }
+
+    private void documentMenu(JSONObject doc, AttachmentTarget location) {
         String blob = doc.optString("blob");
         app.showPrivateDialog(new AlertDialog.Builder(app).setTitle(doc.optString("name"))
                 .setItems(new String[]{"Preview", "Rename", "Replace file", "Delete"}, (dialog, action) -> {

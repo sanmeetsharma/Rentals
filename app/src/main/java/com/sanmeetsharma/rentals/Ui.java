@@ -5,6 +5,7 @@ import android.animation.ValueAnimator;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
@@ -12,6 +13,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.animation.DecelerateInterpolator;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -25,6 +27,9 @@ final class Ui {
     static final int SOFT = 0xffe5f0e7;
     static final int GOLD = 0xfff5d779;
     static final int ALERT = 0xff9b3b23;
+    static final int RED = 0xffa92e3d;
+    static final int BLUE = 0xff25446b;
+    static final int BLUE_SOFT = 0xffe6eef9;
 
     final Activity activity;
 
@@ -76,6 +81,12 @@ final class Ui {
 
     void fill(View view, int color, float radius, int stroke) { view.setBackground(shape(color, radius, stroke)); }
 
+    void backdrop(View view, int light, int dark) {
+        GradientDrawable drawable = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{light, dark});
+        drawable.setCornerRadius(dp(20));
+        view.setBackground(drawable);
+    }
+
     void click(View view, int color, float radius, int stroke, Runnable action) {
         view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22173e2e), shape(color, radius, stroke),
                 shape(Color.WHITE, radius, Color.TRANSPARENT)));
@@ -84,12 +95,48 @@ final class Ui {
     }
 
     TextView button(String label, boolean primary, Runnable action) {
-        TextView button = text(label, 14, primary ? Color.WHITE : GREEN, true);
-        button.setPadding(dp(16), dp(11), dp(16), dp(11));
+        int icon = switch (label) {
+            case "Add floor" -> R.drawable.ic_floor_add;
+            case "Add tenant" -> R.drawable.ic_person_add;
+            default -> label.startsWith("Add ") || label.equals("Add") ? R.drawable.ic_add
+                    : label.startsWith("Edit ") || label.equals("Edit") ? R.drawable.ic_edit : 0;
+        };
+        return button(label, icon, primary ? Color.WHITE : GREEN, primary ? GREEN : SOFT, action);
+    }
+
+    TextView button(String label, int icon, int foreground, int background, Runnable action) {
+        TextView button = text(label, 14, foreground, true);
+        button.setPadding(dp(13), dp(11), dp(13), dp(11));
         button.setMinHeight(dp(46));
         button.setGravity(Gravity.CENTER);
-        click(button, primary ? GREEN : SOFT, 13, Color.TRANSPARENT, action);
+        if (icon != 0) {
+            button.setCompoundDrawablesRelative(tintedIcon(icon, foreground, 18), null, null, null);
+            button.setCompoundDrawablePadding(dp(7));
+        }
+        click(button, background, 13, Color.TRANSPARENT, action);
         return button;
+    }
+
+    ImageView icon(int resource, int color, int size) {
+        ImageView view = new ImageView(activity);
+        view.setImageDrawable(tintedIcon(resource, color, size));
+        view.setScaleType(ImageView.ScaleType.CENTER);
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return view;
+    }
+
+    ImageView iconBadge(int resource, int foreground, int background) {
+        ImageView badge = icon(resource, foreground, 22);
+        badge.setLayoutParams(new LinearLayout.LayoutParams(dp(42), dp(42)));
+        fill(badge, background, 13, Color.TRANSPARENT);
+        return badge;
+    }
+
+    private Drawable tintedIcon(int resource, int color, int size) {
+        Drawable icon = activity.getDrawable(resource).mutate();
+        icon.setTint(color);
+        icon.setBounds(0, 0, dp(size), dp(size));
+        return icon;
     }
 
     void gap(LinearLayout parent, int height) {

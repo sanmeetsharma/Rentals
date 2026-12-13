@@ -9,6 +9,30 @@ import java.time.YearMonth;
 import static org.junit.Assert.*;
 
 public class LedgerTest {
+    @Test public void showsNextMoveInOnTheRentalWithoutTreatingTheTenancyAsActive() throws Exception {
+        JSONObject unit = new JSONObject();
+        Ledger.create(unit, "tenants").put("start", "2026-10-01").put("end", "2026-11-30");
+        Ledger.create(unit, "tenants").put("start", "2027-03-01");
+        JSONObject scheduled = Ledger.create(unit, "tenants").put("start", "2026-12-23").put("end", "2027-02-28");
+        LocalDate today = LocalDate.of(2026, 12, 13);
+
+        assertNull(Ledger.current(unit, today));
+        assertSame(scheduled, Ledger.displayedTenant(unit, today));
+        assertEquals(LocalDate.of(2026, 12, 23), Ledger.dateWithinTenancy(scheduled, today));
+        assertSame(scheduled, Ledger.current(unit, LocalDate.of(2026, 12, 23)));
+        assertSame(scheduled, Ledger.displayedTenant(unit, LocalDate.of(2026, 12, 23)));
+    }
+
+    @Test public void displaysTheRecordedDateForTheEffectiveRent() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-12-23");
+        Ledger.create(tenant, "rates").put("month", "2026-12").put("amount", 450_000).put("recorded", "2026-12-13");
+        Ledger.create(tenant, "rates").put("month", "2027-01").put("amount", 475_000).put("recorded", "2026-12-27");
+        JSONObject december = Ledger.rentRate(tenant, YearMonth.of(2026, 12));
+        assertEquals(450_000, december.getLong("amount"));
+        assertEquals("2026-12-13", december.getString("recorded"));
+        assertEquals(475_000, Ledger.rentRate(tenant, YearMonth.of(2027, 1)).getLong("amount"));
+    }
+
     @Test public void editsAnExistingReceiptWithoutCountingItTwice() throws Exception {
         JSONObject tenant = new JSONObject().put("start", "2026-01-01");
         Ledger.create(tenant, "rates").put("month", "2026-01").put("amount", 100_000);

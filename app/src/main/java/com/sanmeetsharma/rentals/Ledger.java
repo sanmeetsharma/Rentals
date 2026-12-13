@@ -89,6 +89,29 @@ final class Ledger {
         return null;
     }
 
+    static JSONObject nextTenant(JSONObject unit, LocalDate day) {
+        return rows(unit, "tenants").stream()
+                .filter(tenant -> LocalDate.parse(tenant.optString("start")).isAfter(day))
+                .min(Comparator.comparing(tenant -> tenant.optString("start")))
+                .orElse(null);
+    }
+
+    static JSONObject displayedTenant(JSONObject unit, LocalDate day) {
+        JSONObject active = current(unit, day);
+        return active == null ? nextTenant(unit, day) : active;
+    }
+
+    static LocalDate dateWithinTenancy(JSONObject tenant, LocalDate day) {
+        LocalDate start = LocalDate.parse(tenant.optString("start"));
+        if (day.isBefore(start)) return start;
+        String end = tenant.optString("end");
+        if (!end.isEmpty()) {
+            LocalDate finish = LocalDate.parse(end);
+            if (day.isAfter(finish)) return finish;
+        }
+        return day;
+    }
+
     static void validateTenancy(JSONObject unit, String ownId, LocalDate start, LocalDate end) {
         if (end != null && end.isBefore(start)) throw new IllegalArgumentException("End date must follow the start date.");
         for (JSONObject other : rows(unit, "tenants")) {
@@ -238,17 +261,26 @@ final class Ledger {
         tenant.put("rates", new JSONArray(updated));
     }
 
+    static JSONObject rentRate(JSONObject tenant, YearMonth month) {
+        return rentRate(rows(tenant, "rates"), month);
+    }
+
     private static long rentForMonth(List<JSONObject> rates, YearMonth month) {
-        long rent = 0;
+        JSONObject rate = rentRate(rates, month);
+        return rate == null ? 0 : rate.optLong("amount");
+    }
+
+    private static JSONObject rentRate(List<JSONObject> rates, YearMonth month) {
+        JSONObject selected = null;
         YearMonth effective = null;
         for (JSONObject change : rates) {
             YearMonth from = YearMonth.parse(change.optString("month"));
             if (!from.isAfter(month) && (effective == null || !from.isBefore(effective))) {
-                rent = change.optLong("amount");
+                selected = change;
                 effective = from;
             }
         }
-        return rent;
+        return selected;
     }
 
     private static YearMonth firstMonth(JSONObject tenant) {
