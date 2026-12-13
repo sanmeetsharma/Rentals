@@ -20,7 +20,7 @@ Download **Rentals.apk** from the [latest private release](https://github.com/sa
 
 Rentals prompts for your fingerprint or Android screen lock on a fresh launch and when returning after five minutes in the background. A shorter break keeps your session unlocked. If the device has no screen lock, set one in Android Settings first.
 
-Records and attachments use AES-256-GCM. A wrapping key in Android Keystore protects the device copy of the vault key. The app blocks screenshots on its screens and disables Android app backups for the vault.
+Records and attachments use AES-256-GCM. A wrapping key in Android Keystore protects the device copy of the vault key. Android app backups exclude the vault.
 
 Use **Settings → Export encrypted backup** and choose Google Drive or another destination from the Android file picker. The backup contains encrypted records and attachments and requires the backup passphrase to restore. Imported originals stay wherever you selected them from.
 
@@ -36,7 +36,7 @@ To enable Google sign-in and Drive sync for a signed build, enable **Google Driv
 
 ## Update from the private repository
 
-In GitHub, create a fine-grained personal access token restricted to **sanmeetsharma/Rentals** with **Contents: Read-only**. Enter it under **Settings → GitHub release access**. Then tap **Check for update**. Rentals checks the release asset checksum, package ID, signing certificate and Android version code before handing installation over to Android.
+Create a fine-grained personal access token for **sanmeetsharma/Rentals** with read-only **Contents** access. Enter it under **Settings → GitHub release access** and tap **Check for update**. Rentals checks the release asset checksum, package ID, signing certificate and Android version code before handing installation over to Android. [Create a GitHub token](https://github.com/settings/personal-access-tokens/new)
 
 ## Publish a release
 

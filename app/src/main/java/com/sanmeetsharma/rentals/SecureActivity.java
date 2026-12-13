@@ -6,8 +6,6 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
-import android.view.Window;
-import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
@@ -37,7 +35,6 @@ abstract class SecureActivity extends ComponentActivity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         ui = new Ui(this);
         deviceUnlock = new DeviceUnlock(this, saved != null && saved.getBoolean("credentialPending"));
         if (saved != null) {
@@ -148,8 +145,6 @@ abstract class SecureActivity extends ComponentActivity {
             return;
         }
         dialogs.removeIf(previous -> !previous.isShowing());
-        Window window = dialog.getWindow();
-        if (window != null) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
         dialogs.add(dialog);
     }

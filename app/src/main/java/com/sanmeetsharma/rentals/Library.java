@@ -116,7 +116,9 @@ final class Library {
 
     private void githubToken() {
         MainActivity.Form form = app.new Form("GitHub release access");
-        form.note("Create a fine-grained token for the private Rentals repository with Contents: Read-only. Leave the field empty to remove the saved token.");
+        form.note("Select only sanmeetsharma/Rentals and grant read-only Contents access. Clear the field to remove a saved token.");
+        form.button("Create token on GitHub", () -> app.launch(new Intent(Intent.ACTION_VIEW,
+                Uri.parse("https://github.com/settings/personal-access-tokens/new"))));
         EditText token = form.field("GitHub token", "", SECRET);
         form.show("Save token", () -> {
             String access = value(token);
