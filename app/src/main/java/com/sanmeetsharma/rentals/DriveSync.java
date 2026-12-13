@@ -52,7 +52,9 @@ final class DriveSync {
         Vault.SyncView local = vault.syncView();
         if (!local.connection().equals(connection)) throw new Changed();
         JSONObject config = local.state().optJSONObject("driveSync");
-        if (mode != Mode.SYNC && config != null) throw new Changed();
+        if (mode != Mode.SYNC && (config != null || !account.equals(local.state().optString(GoogleAccount.FIELD)))) {
+            throw new Changed();
+        }
         if (mode == Mode.SYNC && (config == null || !account.equals(config.optString("account")))) throw new Changed();
         List<DriveSyncStore.Entry> files = store.entries();
         for (DriveSyncStore.Entry entry : files) {

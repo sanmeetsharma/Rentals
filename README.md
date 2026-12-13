@@ -26,11 +26,11 @@ A backup can be restored to another device. Keep its passphrase and a recent bac
 
 ## Sync across phones
 
-On the phone that already has your records, open **Settings → Start sync on this phone**, select your Google account, and choose a sync passphrase. On an empty installation on another phone, choose **Connect this phone**, select the same Google account, and enter the same passphrase. Sync runs on opening, after local changes, and every minute while the app is open. Use **Sync now** to check immediately.
+Use **Settings → Sign in with Google** to connect your account. On the phone that already has your records, choose **Start sync on this phone** and set a sync passphrase. On an empty installation on another phone, sign in with the same Google account, choose **Connect this phone**, and enter the same passphrase. Sync runs on opening, after local changes, and every minute while the app is open. Use **Sync now** to check immediately.
 
 Records and attachments are encrypted on the phone before uploading to Rentals’ private Google Drive app-data folder. Independent offline edits merge when both phones reconnect. If the same field changed on both phones, Settings asks which saved value to keep. The Google Drive copy retains encrypted revisions for merging offline changes. A phone with a different existing vault must be backed up separately before joining from an empty installation.
 
-To enable Drive sync for a signed build, enable **Google Drive API** and configure the Google Auth consent screen in your Google Cloud project. Create an **Android OAuth client** for package `com.sanmeetsharma.rentals` and the SHA-1 of the certificate signing that build. For a consent screen in Testing, add the Google account you will use as a test user. Register the debug certificate separately if testing with a debug build. The app requests the `drive.appdata` scope through Google Play services.
+To enable Google sign-in and Drive sync for a signed build, enable **Google Drive API** and configure the Google Auth consent screen in your Google Cloud project. Create an **Android OAuth client** for package `com.sanmeetsharma.rentals` and the SHA-1 of the certificate signing that build. For a consent screen in Testing, add the Google account you will use as a test user. Register the debug certificate separately if testing with a debug build. Sign-in verifies your email using the `openid` and `email` scopes. The app requests `drive.appdata` separately when enabling sync.
 
 ## Update from the private repository
 

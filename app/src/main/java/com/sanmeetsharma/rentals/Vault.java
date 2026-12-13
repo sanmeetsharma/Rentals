@@ -129,6 +129,7 @@ final class Vault {
         JSONObject replacement = SyncMerge.records(remote);
         replacement.put("reminders", current.optBoolean("reminders"));
         if (current.has("githubToken")) replacement.put("githubToken", current.getString("githubToken"));
+        if (current.has(GoogleAccount.FIELD)) replacement.put(GoogleAccount.FIELD, current.getString(GoogleAccount.FIELD));
         replacement.put("driveSync", config);
         for (JSONObject property : Ledger.rows(replacement, "properties")) {
             JSONObject previous = Ledger.find(current, "properties", property.optString("id"));
@@ -153,6 +154,9 @@ final class Vault {
         if (!folder.getName().equals(expected.generation)) throw new DriveSync.Changed();
         JSONObject current = read();
         if (!expected.connection.equals(connection(current))) throw new DriveSync.Changed();
+        if (!expected.state.optString(GoogleAccount.FIELD).equals(current.optString(GoogleAccount.FIELD))) {
+            throw new DriveSync.Changed();
+        }
         return current;
     }
 
@@ -260,6 +264,7 @@ final class Vault {
             files.remove(STATE);
             if (!files.equals(attachments(restored))) throw new IOException("Backup attachments are incomplete.");
             restored.remove("githubToken");
+            restored.remove(GoogleAccount.FIELD);
             restored.remove("driveSync");
             write(new File(staged, STATE), encrypt(restoredKey, STATE, restored.toString().getBytes(StandardCharsets.UTF_8)));
             writeKey(staged, restoredKey);
@@ -276,6 +281,7 @@ final class Vault {
         if (STATE.equals(path)) {
             JSONObject portable = read();
             portable.remove("githubToken");
+            portable.remove(GoogleAccount.FIELD);
             portable.remove("driveSync");
             zip.write(encrypt(dataKey, STATE, portable.toString().getBytes(StandardCharsets.UTF_8)));
         } else {

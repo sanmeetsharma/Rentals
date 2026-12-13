@@ -1,7 +1,6 @@
 package com.sanmeetsharma.rentals;
 
 import android.accounts.Account;
-import android.accounts.AccountManager;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Handler;
@@ -24,8 +23,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 final class DriveSyncUi {
-    static final int ACCOUNT = 314;
-    static final int CONSENT = 315;
+    private static final int CONSENT = 315;
 
     private static final Scope APP_DATA = new Scope("https://www.googleapis.com/auth/drive.appdata");
     private static final long POLL_MILLIS = 60_000;
@@ -41,7 +39,6 @@ final class DriveSyncUi {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable automatic = () -> sync(false, SyncMerge.Preference.ASK);
     private final Runnable poll = this::foreground;
-    private DriveSync.Mode setup;
     private Request working;
     private boolean queued;
     private boolean conflict;
@@ -54,16 +51,16 @@ final class DriveSyncUi {
         JSONObject config = config();
         if (config == null) {
             app.card("Start sync on this phone", "Use this phone’s records to start an encrypted vault in Google Drive.",
-                    "›", () -> chooseAccount(DriveSync.Mode.START));
+                    "›", () -> setup(DriveSync.Mode.START));
             app.card("Connect this phone", "Use the same Google account and sync passphrase as your first phone.",
-                    "›", () -> chooseAccount(DriveSync.Mode.JOIN));
+                    "›", () -> setup(DriveSync.Mode.JOIN));
         } else {
             String checked = config.optString("checked");
             String description = config.optString("account");
             if (!checked.isEmpty()) description += "\nLast synced " + CHECKED.format(Instant.parse(checked));
             app.card("Google Drive sync", description, "", null, "Sync now", () -> sync(true, SyncMerge.Preference.ASK));
             if (conflict) app.action("Resolve conflicting edits", this::resolve);
-            app.card("Disconnect this phone", "Keep the records currently on this phone.", "›", this::disconnect);
+            app.card("Disconnect this phone", "Keep the records currently on this phone.", "›", () -> disconnect(false));
         }
         app.info(working != null ? "Syncing…" : status);
     }
@@ -87,15 +84,6 @@ final class DriveSyncUi {
     }
 
     boolean result(int request, int result, Intent data) {
-        if (request == ACCOUNT) {
-            DriveSync.Mode mode = setup;
-            setup = null;
-            if (result == MainActivity.RESULT_OK && data != null && mode != null) {
-                String account = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME);
-                if (account != null && !account.isBlank()) passphrase(account, mode);
-            }
-            return true;
-        }
         if (request == CONSENT) {
             Request current = working;
             if (current == null) return true;
@@ -117,17 +105,8 @@ final class DriveSyncUi {
         return app.state == null ? null : app.state.optJSONObject("driveSync");
     }
 
-    private void chooseAccount(DriveSync.Mode mode) {
-        if (working != null || setup != null) return;
-        setup = mode;
-        Intent chooser = AccountManager.newChooseAccountIntent(null, null, new String[]{"com.google"},
-                "Choose the Google account for Rentals", null, null, null);
-        try {
-            app.startActivityForResult(chooser, ACCOUNT);
-        } catch (RuntimeException error) {
-            setup = null;
-            app.notice("No Google account picker is available on this device.");
-        }
+    private void setup(DriveSync.Mode mode) {
+        if (working == null) app.googleAccount().requireAccount(account -> passphrase(account, mode));
     }
 
     private void passphrase(String account, DriveSync.Mode mode) {
@@ -151,7 +130,7 @@ final class DriveSyncUi {
     }
 
     private void sync(boolean manual, SyncMerge.Preference preference) {
-        if (!app.canAccess() || app.vault == null || setup != null) return;
+        if (!app.canAccess() || app.vault == null) return;
         JSONObject config = config();
         if (config == null) return;
         if (working != null) {
@@ -252,20 +231,28 @@ final class DriveSyncUi {
                 .setNegativeButton("Cancel", null));
     }
 
-    private void disconnect() {
+    void signOut() { disconnect(true); }
+
+    private void disconnect(boolean signOut) {
         if (working != null) {
             app.notice("Wait for the current sync to finish.");
             return;
         }
-        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Disconnect this phone?")
-                .setMessage("This phone will keep a local copy. The other phones and the encrypted copy in Google Drive will remain connected.")
-                .setNegativeButton("Cancel", null).setPositiveButton("Disconnect", (dialog, which) -> {
+        String title = signOut ? "Sign out of Google on this phone?" : "Disconnect this phone?";
+        String message = config() == null ? "This phone will keep its local records."
+                : "This phone will stop syncing and keep a local copy. Other phones can continue to sync.";
+        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle(title).setMessage(message)
+                .setNegativeButton("Cancel", null).setPositiveButton(signOut ? "Sign out" : "Disconnect", (dialog, which) -> {
                     try {
                         conflict = false;
                         status = "";
-                        app.mutate(root -> root.remove("driveSync"));
+                        app.mutate(root -> {
+                            root.remove("driveSync");
+                            if (signOut) root.remove(GoogleAccount.FIELD);
+                        });
+                        stopped();
                     } catch (Exception error) {
-                        app.notice("Could not disconnect this phone.");
+                        app.notice(signOut ? "Could not sign out." : "Could not disconnect this phone.");
                     }
                 }));
     }

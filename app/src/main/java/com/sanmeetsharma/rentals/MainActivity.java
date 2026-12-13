@@ -61,6 +61,7 @@ public final class MainActivity extends SecureActivity {
     private RentalScreens rental;
     private Library library;
     private DriveSyncUi driveSync;
+    private GoogleAccountUi googleAccount;
     private ScrollView pageScroll;
     private final OnBackPressedCallback backNavigation = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() {
@@ -74,6 +75,7 @@ public final class MainActivity extends SecureActivity {
         rental = new RentalScreens(this);
         library = new Library(this, saved);
         driveSync = new DriveSyncUi(this);
+        googleAccount = new GoogleAccountUi(this, saved);
         getOnBackPressedDispatcher().addCallback(this, backNavigation);
         if (saved != null) {
             tab = saved.getInt("tab");
@@ -122,9 +124,11 @@ public final class MainActivity extends SecureActivity {
         out.putString("bill", billId);
         out.putBoolean("editingTenant", editingTenant);
         library.saveState(out);
+        googleAccount.saveState(out);
     }
 
     @Override void unlockedActivityResult(int code, int result, Intent data) {
+        if (googleAccount.result(code, result, data)) return;
         if (driveSync.result(code, result, data)) return;
         if (code == REQUEST_HPSEBL && result == RESULT_OK) {
             refresh();
@@ -586,6 +590,7 @@ public final class MainActivity extends SecureActivity {
 
     Library library() { return library; }
     DriveSyncUi driveSync() { return driveSync; }
+    GoogleAccountUi googleAccount() { return googleAccount; }
 
     static String monthLabel(String month) { return YearMonth.parse(month).format(MONTH); }
 

@@ -74,6 +74,7 @@ final class Library {
 
     void settings() {
         app.heading("Settings", "");
+        app.googleAccount().settings();
         app.driveSync().settings();
         app.section("Encrypted backups", "", null);
         app.card("Export encrypted backup", "Choose Google Drive or another location", "›", this::backupPicker);

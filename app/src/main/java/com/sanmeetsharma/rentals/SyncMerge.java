@@ -26,6 +26,7 @@ final class SyncMerge {
     static JSONObject records(JSONObject local) throws JSONException {
         JSONObject records = new JSONObject(local.toString());
         records.remove("githubToken");
+        records.remove(GoogleAccount.FIELD);
         records.remove("driveSync");
         records.remove("reminders");
         for (JSONObject property : Ledger.rows(records, "properties")) {

@@ -47,11 +47,13 @@ public class SyncMergeTest {
 
     @Test public void excludesDeviceSettingsAndOnlineStatusFromSharedRecords() throws Exception {
         JSONObject local = state().put("githubToken", "test-token").put("reminders", true)
+                .put(GoogleAccount.FIELD, "owner@example.com")
                 .put("driveSync", new JSONObject().put("passphrase", "test-password"));
         JSONObject unit = Ledger.create(Ledger.require(local, "properties", "property"), "units");
         unit.put("electricityStatus", new JSONObject().put("status", "paid"));
         JSONObject projection = SyncMerge.records(local);
         assertFalse(projection.has("githubToken"));
+        assertFalse(projection.has(GoogleAccount.FIELD));
         assertFalse(projection.has("reminders"));
         assertFalse(projection.has("driveSync"));
         JSONObject projectedUnit = Ledger.rows(Ledger.require(projection, "properties", "property"), "units").get(0);
