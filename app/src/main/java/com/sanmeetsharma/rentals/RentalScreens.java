@@ -466,12 +466,23 @@ final class RentalScreens {
             }
         }
 
-        row.addView(detailTile("Rent", rentSummary, rentSummaryColor, R.drawable.ic_rent, Ui.GREEN, Ui.SOFT,
+        LinearLayout rentTile = detailTile("Rent", rentSummary, rentSummaryColor, R.drawable.ic_rent, Ui.GREEN, Ui.SOFT,
                 () -> chooseRentTenant(unit, tenant, next -> app.rentHistory(next.optString("id")),
-                        () -> app.rentHistory(""))), new LinearLayout.LayoutParams(0, -1, 1));
+                        () -> app.rentHistory("")));
+        LinearLayout billTile = detailTile("Electricity bill", billSummary, billSummaryColor, R.drawable.ic_bolt,
+                Ui.BLUE, Ui.BLUE_SOFT, app::electricityHistory);
+        app.ui.weight(row, rentTile);
         row.addView(new View(app), new LinearLayout.LayoutParams(app.ui.dp(10), 1));
-        row.addView(detailTile("Electricity bill", billSummary, billSummaryColor, R.drawable.ic_bolt, Ui.BLUE, Ui.BLUE_SOFT,
-                app::electricityHistory), new LinearLayout.LayoutParams(0, -1, 1));
+        app.ui.weight(row, billTile);
+        row.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int max = Math.max(rentTile.getHeight(), billTile.getHeight());
+            if (max > 0 && rentTile.getHeight() != billTile.getHeight()) {
+                row.post(() -> {
+                    rentTile.setMinimumHeight(max);
+                    billTile.setMinimumHeight(max);
+                });
+            }
+        });
         app.ui.gap(app.body, 4);
         app.body.addView(row);
     }
