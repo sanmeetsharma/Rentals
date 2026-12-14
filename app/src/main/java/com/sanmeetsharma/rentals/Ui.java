@@ -1,9 +1,16 @@
 package com.sanmeetsharma.rentals;
 
-import android.app.Activity;
 import android.animation.ValueAnimator;
+import android.app.Activity;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -30,6 +37,12 @@ final class Ui {
     static final int RED = 0xffa92e3d;
     static final int BLUE = 0xff25446b;
     static final int BLUE_SOFT = 0xffe6eef9;
+    static final int GREEN_PATTERN_BG = 0xfff2f7f3;
+    static final int GREEN_PATTERN_LINE = 0x15173e2e;
+    static final int GREEN_CARD_LINE = 0xffcfe0d3;
+    static final int BLUE_PATTERN_BG = 0xfff2f6fc;
+    static final int BLUE_PATTERN_LINE = 0x1525446b;
+    static final int BLUE_CARD_LINE = 0xffceddf0;
 
     final Activity activity;
 
@@ -87,6 +100,30 @@ final class Ui {
         view.setBackground(drawable);
     }
 
+    Drawable pattern(int baseColor, int lineColor) {
+        int step = Math.max(16, dp(22));
+        Bitmap tile = Bitmap.createBitmap(step, step, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(tile);
+        canvas.drawColor(baseColor);
+        Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        stroke.setColor(lineColor);
+        stroke.setStrokeWidth(Math.max(1f, dp(0.8f)));
+        canvas.drawLine(0, step, step, 0, stroke);
+        canvas.drawLine(-step, step, step, -step, stroke);
+        canvas.drawLine(0, step * 2f, step * 2f, 0, stroke);
+        Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
+        dot.setColor(lineColor);
+        canvas.drawCircle(step / 2f, step / 2f, Math.max(1.2f, dp(1)), dot);
+        Paint fill = new Paint();
+        fill.setShader(new BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
+        return new Drawable() {
+            @Override public void draw(Canvas target) { target.drawRect(getBounds(), fill); }
+            @Override public void setAlpha(int alpha) { fill.setAlpha(alpha); }
+            @Override public void setColorFilter(ColorFilter filter) { fill.setColorFilter(filter); }
+            @Override @SuppressWarnings("deprecation") public int getOpacity() { return PixelFormat.OPAQUE; }
+        };
+    }
+
     void click(View view, int color, float radius, int stroke, Runnable action) {
         view.setBackground(new RippleDrawable(ColorStateList.valueOf(0x22173e2e), shape(color, radius, stroke),
                 shape(Color.WHITE, radius, Color.TRANSPARENT)));
@@ -114,6 +151,16 @@ final class Ui {
             button.setCompoundDrawablePadding(dp(7));
         }
         click(button, background, 13, Color.TRANSPARENT, action);
+        return button;
+    }
+
+    TextView inlineButton(String label, int foreground, int background, Runnable action) {
+        TextView button = text(label, 13, foreground, true);
+        button.setSingleLine(true);
+        button.setPadding(dp(10), dp(8), dp(10), dp(8));
+        button.setMinHeight(dp(40));
+        button.setGravity(Gravity.CENTER);
+        click(button, background, 11, Color.TRANSPARENT, action);
         return button;
     }
 

@@ -57,6 +57,7 @@ public final class MainActivity extends SecureActivity {
     String tenantId = "";
     String billId = "";
     boolean editingTenant;
+    boolean returnToUnit;
     boolean tenantDetailsExpanded;
     boolean busy;
     private History history = History.NONE;
@@ -88,6 +89,7 @@ public final class MainActivity extends SecureActivity {
             tenantId = saved.getString("tenant", "");
             billId = saved.getString("bill", "");
             editingTenant = saved.getBoolean("editingTenant");
+            returnToUnit = saved.getBoolean("returnToUnit");
             tenantDetailsExpanded = saved.getBoolean("tenantDetailsExpanded");
             history = History.valueOf(saved.getString("history", History.NONE.name()));
             rentHistoryTenantId = saved.getString("rentHistoryTenant", "");
@@ -130,6 +132,7 @@ public final class MainActivity extends SecureActivity {
         out.putString("tenant", tenantId);
         out.putString("bill", billId);
         out.putBoolean("editingTenant", editingTenant);
+        out.putBoolean("returnToUnit", returnToUnit);
         out.putBoolean("tenantDetailsExpanded", tenantDetailsExpanded);
         out.putString("history", history.name());
         out.putString("rentHistoryTenant", rentHistoryTenantId);
@@ -205,6 +208,7 @@ public final class MainActivity extends SecureActivity {
         tenantId = "";
         billId = "";
         editingTenant = false;
+        returnToUnit = false;
         tenantDetailsExpanded = false;
         clearHistory();
         if (state == null) refresh();
@@ -218,6 +222,7 @@ public final class MainActivity extends SecureActivity {
         tenantId = "";
         billId = "";
         editingTenant = false;
+        returnToUnit = false;
         tenantDetailsExpanded = false;
         clearHistory();
         render();
@@ -233,6 +238,7 @@ public final class MainActivity extends SecureActivity {
         tenantId = "";
         billId = "";
         editingTenant = false;
+        returnToUnit = false;
         tenantDetailsExpanded = false;
         clearHistory();
     }
@@ -243,17 +249,41 @@ public final class MainActivity extends SecureActivity {
         tenantId = id;
         billId = "";
         editingTenant = false;
+        returnToUnit = false;
         clearHistory();
         render();
     }
 
     void addTenantTo(String rentalId) {
         selectUnit(rentalId);
-        editTenant();
+        editTenantFromUnit("");
     }
 
     void editTenant() {
+        returnToUnit = tenantId.isEmpty();
         editingTenant = true;
+        render();
+    }
+
+    void editTenantFromUnit(String id) {
+        tenantId = id;
+        returnToUnit = true;
+        editingTenant = true;
+        render();
+    }
+
+    void finishTenantEdit(String id) {
+        hideKeyboard();
+        editingTenant = false;
+        boolean stayOnUnit = returnToUnit;
+        returnToUnit = false;
+        clearHistory();
+        if (stayOnUnit) {
+            JSONObject displayed = Ledger.displayedTenant(unit(state), Ledger.today());
+            tenantId = displayed != null && id.equals(displayed.optString("id")) ? "" : id;
+        } else {
+            tenantId = id;
+        }
         render();
     }
 
@@ -289,6 +319,10 @@ public final class MainActivity extends SecureActivity {
     private void back() {
         if (editingTenant) {
             editingTenant = false;
+            if (returnToUnit) {
+                tenantId = "";
+                returnToUnit = false;
+            }
             hideKeyboard();
         } else if (!billId.isEmpty()) billId = "";
         else if (history != History.NONE) clearHistory();
@@ -359,7 +393,10 @@ public final class MainActivity extends SecureActivity {
             clearHistory();
         }
         if (Ledger.find(unit, "tenants", tenantId) == null) {
-            if (!tenantId.isEmpty()) editingTenant = false;
+            if (!tenantId.isEmpty()) {
+                editingTenant = false;
+                returnToUnit = false;
+            }
             tenantId = "";
         }
         if (Ledger.find(unit, "bills", billId) == null) billId = "";
@@ -533,7 +570,9 @@ public final class MainActivity extends SecureActivity {
         for (JSONObject payment : Ledger.rows(charge.tenant(), "payments")) {
             for (JSONObject allocation : Ledger.allocations(payment)) {
                 if (!charge.month().toString().equals(allocation.optString("month"))) continue;
+                Ledger.PaymentBasis basis = Ledger.PaymentBasis.of(payment);
                 form.note(Ledger.money(allocation.optLong("amount")) + " · " + date(payment.optString("date"))
+                        + (basis == Ledger.PaymentBasis.LEGACY ? "" : " · " + basis.label)
                         + (payment.optString("notes").isEmpty() ? "" : "\n" + payment.optString("notes")));
                 form.button("Edit payment", () -> {
                     dialog.dismiss();
@@ -559,14 +598,69 @@ public final class MainActivity extends SecureActivity {
         String paidOn = receipt == null ? "" : receipt.optString("date");
         CalendarField date = form.dateField("Received on", paidOn.isEmpty() ? Ledger.today().toString() : paidOn,
                 false, Ledger.today());
-        CalendarField start = form.monthField("Apply from month (optional)", month == null ? "" : month.toString(), true);
-        form.note("Leave the month blank to cover the oldest balance first. Any extra is applied to later months as advance rent.");
+        Ledger.PaymentBasis savedBasis = receipt == null ? null : Ledger.PaymentBasis.of(receipt);
+        Ledger.PaymentBasis defaultBasis;
+        if (savedBasis != null) {
+            defaultBasis = savedBasis;
+        } else if (month != null) {
+            Ledger.Charge target = Ledger.charge(property, unit, tenant, month);
+            defaultBasis = target != null && target.due().isAfter(date.date())
+                    ? Ledger.PaymentBasis.ADVANCE : Ledger.PaymentBasis.DUE;
+        } else {
+            defaultBasis = Ledger.outstanding(tenant, date.date()) > 0
+                    ? Ledger.PaymentBasis.DUE : Ledger.PaymentBasis.ADVANCE;
+        }
+        Ledger.PaymentBasis[] basis = {defaultBasis};
+        boolean includeLegacy = savedBasis == Ledger.PaymentBasis.LEGACY;
+        Ledger.PaymentBasis[] options = includeLegacy
+                ? new Ledger.PaymentBasis[]{Ledger.PaymentBasis.DUE, Ledger.PaymentBasis.ADVANCE, Ledger.PaymentBasis.LEGACY}
+                : new Ledger.PaymentBasis[]{Ledger.PaymentBasis.DUE, Ledger.PaymentBasis.ADVANCE};
+        TextView[] basisButtons = new TextView[options.length];
+        LinearLayout basisRow = ui.horizontal();
+        form.label("Payment basis");
+        form.add(basisRow);
+        CalendarField start = form.monthField("Rent month (optional)", month == null ? "" : month.toString(), true);
+        TextView basisNote = form.noteText("");
+        Runnable[] syncBasisUi = new Runnable[1];
+        syncBasisUi[0] = () -> {
+            for (int i = 0; i < options.length; i++) {
+                boolean active = options[i] == basis[0];
+                TextView button = basisButtons[i];
+                button.setTextColor(active ? Color.WHITE : Ui.GREEN);
+                int index = i;
+                ui.click(button, active ? Ui.GREEN : Ui.SOFT, 11, Color.TRANSPARENT, () -> {
+                    basis[0] = options[index];
+                    syncBasisUi[0].run();
+                });
+            }
+            basisNote.setText(basisDescription(basis[0]));
+        };
+        for (int i = 0; i < options.length; i++) {
+            if (i > 0) basisRow.addView(new View(this), new LinearLayout.LayoutParams(ui.dp(6), 1));
+            String caption = options[i] == Ledger.PaymentBasis.LEGACY ? "Existing" : options[i].label;
+            TextView button = ui.inlineButton(caption, Ui.GREEN, Ui.SOFT, () -> {});
+            basisButtons[i] = button;
+            ui.weight(basisRow, button);
+        }
+        syncBasisUi[0].run();
+        if (receipt == null) {
+            Runnable autoBasis = () -> {
+                YearMonth chosen = start.month();
+                if (chosen == null) return;
+                Ledger.Charge target = Ledger.charge(property, unit, tenant, chosen);
+                if (target == null) return;
+                basis[0] = target.due().isAfter(date.date()) ? Ledger.PaymentBasis.ADVANCE : Ledger.PaymentBasis.DUE;
+                syncBasisUi[0].run();
+            };
+            start.onChange(autoBasis);
+            date.onChange(autoBasis);
+        }
         EditText notes = form.field("Notes or payment reference", receipt == null ? "" : receipt.optString("notes"), NOTES);
         Runnable delete = receipt == null ? null : () -> confirmDelete("Delete rent payment?",
                 "This removes the receipt and restores any rent balances it covered.", root -> {
                     JSONObject current = paymentTenant(root, property, unit, tenant);
                     JSONObject stored = Ledger.require(current, "payments", receipt.optString("id"));
-                    checkEdit(receipt, stored, "amount", "date", "notes", "applyFrom", "month", "allocations");
+                    checkEdit(receipt, stored, "amount", "date", "notes", "applyFrom", "month", "allocations", "basis");
                     Ledger.delete(current, "payments", stored.optString("id"));
                 });
         form.show("Save payment", () -> {
@@ -574,14 +668,22 @@ public final class MainActivity extends SecureActivity {
             mutate(root -> {
                 JSONObject current = paymentTenant(root, property, unit, tenant);
                 if (receipt == null) {
-                    Ledger.recordPayment(current, date.date(), start.month(), paid, value(notes), Ledger.today());
+                    Ledger.recordPayment(current, date.date(), start.month(), paid, value(notes), Ledger.today(), basis[0]);
                 } else {
                     JSONObject stored = Ledger.require(current, "payments", receipt.optString("id"));
-                    checkEdit(receipt, stored, "amount", "date", "notes", "applyFrom", "month", "allocations");
-                    Ledger.editPayment(current, stored, date.date(), start.month(), paid, value(notes), Ledger.today());
+                    checkEdit(receipt, stored, "amount", "date", "notes", "applyFrom", "month", "allocations", "basis");
+                    Ledger.editPayment(current, stored, date.date(), start.month(), paid, value(notes), Ledger.today(), basis[0]);
                 }
             });
         }, delete);
+    }
+
+    private static String basisDescription(Ledger.PaymentBasis basis) {
+        return switch (basis) {
+            case DUE -> "Covers unpaid rent due on or before the payment date. Any extra stays as unallocated credit.";
+            case ADVANCE -> "Covers upcoming rent not yet due on the payment date, leaving past dues separate.";
+            case LEGACY -> "Keeps the existing automatic allocation across due and future months.";
+        };
     }
 
     private static JSONObject paymentTenant(JSONObject root, JSONObject property, JSONObject unit, JSONObject tenant) {
@@ -590,7 +692,7 @@ public final class MainActivity extends SecureActivity {
         return Ledger.require(u, "tenants", tenant.optString("id"));
     }
 
-    private void remind(Ledger.Charge charge) {
+    void remind(Ledger.Charge charge) {
         String number = charge.tenant().optString("phone");
         if (number.isEmpty()) {
             notice("Add the tenant’s mobile number first.");
@@ -638,6 +740,10 @@ public final class MainActivity extends SecureActivity {
         ui.gap(body, 5);
     }
 
+    void usePattern(int baseColor, int lineColor) {
+        if (pageScroll != null) pageScroll.setBackground(ui.pattern(baseColor, lineColor));
+    }
+
     void info(String message) {
         if (!message.isEmpty()) {
             ui.gap(body, 7);
@@ -653,6 +759,52 @@ public final class MainActivity extends SecureActivity {
 
     void card(String title, String subtitle, String right, Runnable callback, String action, Runnable onAction) {
         card(0, title, subtitle, right, callback, action, onAction);
+    }
+
+    record CardAction(String label, int foreground, int background, Runnable action) {}
+
+    void historyCard(int strokeColor, int accentColor, String title, String subtitle, String right,
+                     Runnable onCard, Runnable onHeaderEdit, int headerTint, List<CardAction> actions) {
+        LinearLayout card = ui.vertical();
+        ui.fill(card, Ui.CARD, 15, strokeColor);
+        LinearLayout header = ui.horizontal();
+        header.setPadding(ui.dp(14), ui.dp(13), ui.dp(14), actions.isEmpty() ? ui.dp(13) : ui.dp(10));
+        LinearLayout copy = ui.vertical();
+        copy.addView(ui.text(title, 16, Ui.INK, true));
+        if (!subtitle.isEmpty()) {
+            ui.gap(copy, 4);
+            copy.addView(ui.text(subtitle, 13, Ui.MUTED, false));
+        }
+        ui.weight(header, copy);
+        if (!right.isEmpty()) {
+            TextView detail = ui.text(right, 14, accentColor, true);
+            detail.setGravity(Gravity.END);
+            detail.setPadding(ui.dp(10), 0, 0, 0);
+            header.addView(detail);
+        }
+        if (onHeaderEdit != null) {
+            header.addView(new View(this), new LinearLayout.LayoutParams(ui.dp(8), 1));
+            header.addView(ui.inlineButton("Edit", accentColor, headerTint, onHeaderEdit));
+        }
+        if (onCard != null) ui.click(header, Color.TRANSPARENT, 15, Color.TRANSPARENT, onCard);
+        card.addView(header);
+        if (!actions.isEmpty()) {
+            View divider = new View(this);
+            divider.setBackgroundColor(strokeColor);
+            LinearLayout.LayoutParams lineParams = new LinearLayout.LayoutParams(-1, Math.max(1, ui.dp(0.8f)));
+            lineParams.setMargins(ui.dp(14), 0, ui.dp(14), 0);
+            card.addView(divider, lineParams);
+            LinearLayout bar = ui.horizontal();
+            bar.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(10));
+            for (int i = 0; i < actions.size(); i++) {
+                if (i > 0) bar.addView(new View(this), new LinearLayout.LayoutParams(ui.dp(6), 1));
+                CardAction item = actions.get(i);
+                ui.weight(bar, ui.inlineButton(item.label(), item.foreground(), item.background(), item.action()));
+            }
+            card.addView(bar);
+        }
+        body.addView(card);
+        ui.gap(body, 9);
     }
 
     void card(int icon, String title, String subtitle, String right, Runnable callback, String action, Runnable onAction) {
@@ -793,6 +945,19 @@ public final class MainActivity extends SecureActivity {
         }
 
         void label(String label) { fields.addView(ui.text(label, 13, Ui.MUTED, true)); }
+
+        void add(View view) {
+            ui.gap(fields, 5);
+            fields.addView(view, new LinearLayout.LayoutParams(-1, -2));
+            ui.gap(fields, 9);
+        }
+
+        TextView noteText(String description) {
+            TextView view = ui.text(description, 13, Ui.MUTED, false);
+            fields.addView(view);
+            ui.gap(fields, 8);
+            return view;
+        }
 
         void note(String description) {
             ui.gap(fields, 5);

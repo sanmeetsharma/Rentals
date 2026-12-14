@@ -14,8 +14,13 @@ import org.json.JSONObject;
 
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -183,10 +188,7 @@ final class RentalScreens {
         if (tenant == null) {
             app.card(R.drawable.ic_door, "Vacant", "", "", null, "Add tenant", app::editTenant);
         } else {
-            String details = display(tenant.optString("phone"));
-            if (scheduled(tenant, today)) details += "\nMoves in " + date(tenant.optString("start"));
-            app.card(tenantIcon(tenant), tenant.optString("name"), details, "›",
-                    () -> app.tenant(tenant.optString("id")), "", null);
+            tenantDetails(tenant, true);
         }
         rentSummary(unit, tenant, today);
         if (tenant != null) tenantIdCard(tenant);
@@ -271,19 +273,14 @@ final class RentalScreens {
         JSONObject property = app.property(app.state);
         LocalDate today = Ledger.today();
         app.heading("Tenant", property.optString("name") + " · " + unit.optString("name"));
-        tenantDetails(tenant);
+        tenantDetails(tenant, false);
         rentSummary(unit, tenant, today);
         tenantIdCard(tenant);
         entries(property, unit, tenant, true);
-
-        String end = tenant.optString("end");
-        if (end.isEmpty() || LocalDate.parse(end).isAfter(today)) {
-            app.ui.gap(app.body, 18);
-            app.body.addView(app.ui.button("End tenancy", 0, Color.WHITE, Ui.RED, () -> endTenant(tenant)));
-        }
     }
 
-    private void tenantDetails(JSONObject tenant) {
+    private void tenantDetails(JSONObject tenant, boolean onUnitPage) {
+        LocalDate today = Ledger.today();
         LinearLayout panel = app.ui.vertical();
         app.ui.fill(panel, Ui.CARD, 17, Ui.LINE);
         LinearLayout header = app.ui.horizontal();
@@ -294,7 +291,8 @@ final class RentalScreens {
         identity.addView(app.ui.text(tenant.optString("name"), 17, Ui.INK, true));
         app.ui.gap(identity, 4);
         String phone = display(tenant.optString("phone"));
-        identity.addView(app.ui.text(phone, 14, Ui.MUTED, false));
+        String summaryLine = scheduled(tenant, today) ? phone + " · Moves in " + date(tenant.optString("start")) : phone;
+        identity.addView(app.ui.text(summaryLine, 14, Ui.MUTED, false));
         app.ui.weight(header, identity);
         View arrow = app.ui.icon(R.drawable.ic_chevron, Ui.GREEN, 21);
         header.addView(arrow, new LinearLayout.LayoutParams(app.ui.dp(24), app.ui.dp(24)));
@@ -311,13 +309,20 @@ final class RentalScreens {
         if (!tenant.optString("notes").isEmpty()) description += "\n\n" + tenant.optString("notes");
         details.addView(app.ui.text(description, 14, Ui.MUTED, false));
         app.ui.gap(details, 10);
-        details.addView(app.ui.button("Edit tenant", false, app::editTenant));
+        LinearLayout actions = app.ui.horizontal();
+        Runnable openEdit = onUnitPage ? () -> app.editTenantFromUnit(tenant.optString("id")) : app::editTenant;
+        app.ui.weight(actions, app.ui.button("Edit tenant", false, openEdit));
+        if (end.isEmpty() || LocalDate.parse(end).isAfter(today)) {
+            actions.addView(new View(app), new LinearLayout.LayoutParams(app.ui.dp(8), 1));
+            app.ui.weight(actions, app.ui.button("End tenancy", 0, Color.WHITE, Ui.RED, () -> endTenant(tenant)));
+        }
+        details.addView(actions);
         panel.addView(details);
 
         Runnable display = () -> {
             details.setVisibility(app.tenantDetailsExpanded ? View.VISIBLE : View.GONE);
             arrow.setRotation(app.tenantDetailsExpanded ? 180 : 0);
-            header.setContentDescription(tenant.optString("name") + ", " + phone + ", "
+            header.setContentDescription(tenant.optString("name") + ", " + summaryLine + ", "
                     + (app.tenantDetailsExpanded ? "Collapse tenant details" : "Expand tenant details"));
         };
         app.ui.click(header, Color.TRANSPARENT, 17, Color.TRANSPARENT, () -> {
@@ -433,7 +438,10 @@ final class RentalScreens {
         }
     }
 
+    private record MonthAllocation(JSONObject receipt, long amount) {}
+
     void rentHistory(JSONObject tenant) {
+        app.usePattern(Ui.GREEN_PATTERN_BG, Ui.GREEN_PATTERN_LINE);
         JSONObject unit = app.unit(app.state);
         JSONObject property = app.property(app.state);
         if (tenant == null) {
@@ -441,52 +449,122 @@ final class RentalScreens {
             app.empty("No rent history yet", "");
             return;
         }
+        LocalDate today = Ledger.today();
         app.heading("Rent history", tenant.optString("name"), "Record payment",
                 () -> app.recordPayment(property, unit, tenant, null, 0));
-        long outstanding = Ledger.outstanding(tenant, Ledger.today());
+        long outstanding = Ledger.outstanding(tenant, today);
+        long advanceReceived = Ledger.advanceReceived(tenant, today);
         List<JSONObject> receipts = Ledger.rows(tenant, "payments");
         receipts.sort(Comparator.comparing((JSONObject payment) -> payment.optString("date")).reversed());
         long advanceCredit = 0;
-        long futureRent = 0;
-        YearMonth thisMonth = YearMonth.from(Ledger.today());
+        YearMonth first = YearMonth.from(LocalDate.parse(tenant.optString("start")));
+        YearMonth thisMonth = YearMonth.from(today);
+        String end = tenant.optString("end");
+        YearMonth tenancyLast = end.isEmpty() ? null : YearMonth.from(LocalDate.parse(end));
+        YearMonth latest = thisMonth;
+        if (tenancyLast != null && tenancyLast.isBefore(latest)) latest = tenancyLast;
+        Map<YearMonth, List<MonthAllocation>> byMonth = new LinkedHashMap<>();
+        List<JSONObject> unallocated = new ArrayList<>();
         for (JSONObject receipt : receipts) {
-            advanceCredit += Ledger.credit(receipt);
-            for (JSONObject allocation : Ledger.allocations(receipt)) {
-                if (YearMonth.parse(allocation.optString("month")).isAfter(thisMonth)) {
-                    futureRent += allocation.optLong("amount");
+            long credit = Ledger.credit(receipt);
+            advanceCredit += credit;
+            List<JSONObject> allocations = Ledger.allocations(receipt);
+            if (credit > 0 || allocations.isEmpty()) unallocated.add(receipt);
+            for (JSONObject allocation : allocations) {
+                YearMonth allocatedMonth = YearMonth.parse(allocation.optString("month"));
+                if (allocatedMonth.isAfter(latest) && (tenancyLast == null || !allocatedMonth.isAfter(tenancyLast))) {
+                    latest = allocatedMonth;
                 }
+                byMonth.computeIfAbsent(allocatedMonth, ignored -> new ArrayList<>())
+                        .add(new MonthAllocation(receipt, allocation.optLong("amount")));
             }
         }
+        if (latest.isBefore(first)) latest = first;
         LinearLayout summary = app.ui.vertical();
         summary.setPadding(app.ui.dp(16), app.ui.dp(14), app.ui.dp(16), app.ui.dp(14));
-        app.ui.fill(summary, Ui.SOFT, 17, Color.TRANSPARENT);
+        app.ui.fill(summary, Ui.SOFT, 17, Ui.GREEN_CARD_LINE);
         summary.addView(app.ui.text(Ledger.money(outstanding) + " outstanding", 23, Ui.GREEN, true));
         app.ui.gap(summary, 6);
-        summary.addView(app.ui.text(Ledger.money(futureRent) + " applied to future months"
+        summary.addView(app.ui.text("Advance received · " + Ledger.money(advanceReceived)
                 + (advanceCredit > 0 ? "\n" + Ledger.money(advanceCredit) + " unallocated credit" : ""),
                 13, Ui.MUTED, false));
         app.body.addView(summary);
 
-        app.section("Payments", "", null);
-        if (receipts.isEmpty()) app.info("No rent payments recorded.");
-        for (JSONObject receipt : receipts) {
+        app.section("Rent & payments", "Find month", () -> findMonth(property, unit, tenant));
+        for (JSONObject receipt : unallocated) {
             String received = receipt.optString("date");
-            app.card(Ledger.money(receipt.optLong("amount")), received.isEmpty() ? "Payment received" : date(received),
-                    "", () -> receiptDetails(property, unit, tenant, receipt),
-                    "Edit", () -> app.editRentPayment(property, unit, tenant, receipt));
+            long credit = Ledger.credit(receipt);
+            long total = receipt.optLong("amount");
+            Ledger.PaymentBasis basis = Ledger.PaymentBasis.of(receipt);
+            String subtitle = Ledger.money(credit > 0 ? credit : total)
+                    + (credit > 0 && total > credit ? " of " + Ledger.money(total) + " unallocated" : " unallocated")
+                    + (basis == Ledger.PaymentBasis.LEGACY ? "" : " · " + basis.label);
+            List<MainActivity.CardAction> actions = List.of(
+                    new MainActivity.CardAction("Edit", Ui.GREEN, Ui.SOFT,
+                            () -> app.editRentPayment(property, unit, tenant, receipt)),
+                    new MainActivity.CardAction("Receipt", Ui.GREEN, Ui.SOFT,
+                            () -> receiptDetails(property, unit, tenant, receipt)));
+            app.historyCard(Ui.GREEN_CARD_LINE, Ui.GREEN,
+                    received.isEmpty() ? "Payment received" : date(received),
+                    subtitle, "Unallocated credit",
+                    () -> receiptDetails(property, unit, tenant, receipt), null, Ui.SOFT, actions);
         }
 
-        app.section("Monthly rent", "Find month", () -> findMonth(property, unit, tenant));
-        YearMonth first = YearMonth.from(LocalDate.parse(tenant.optString("start")));
-        YearMonth month = thisMonth;
-        String end = tenant.optString("end");
-        if (!end.isEmpty()) {
-            YearMonth last = YearMonth.from(LocalDate.parse(end));
-            if (last.isBefore(month)) month = last;
-        }
-        if (month.isBefore(first)) month = first;
-        for (int i = 0; i < 12 && !month.isBefore(first); i++, month = month.minusMonths(1)) {
-            app.chargeCard(Ledger.charge(property, unit, tenant, month));
+        YearMonth month = latest;
+        for (int i = 0; i < 24 && !month.isBefore(first); i++, month = month.minusMonths(1)) {
+            Ledger.Charge charge = Ledger.charge(property, unit, tenant, month);
+            List<MonthAllocation> covered = byMonth.getOrDefault(month, List.of());
+            String leftTitle;
+            String leftSubtitle;
+            if (!covered.isEmpty()) {
+                Set<String> dates = new LinkedHashSet<>();
+                for (MonthAllocation item : covered) {
+                    String paidOn = item.receipt().optString("date");
+                    dates.add(paidOn.isEmpty() ? "Payment recorded" : date(paidOn));
+                }
+                leftTitle = String.join(" · ", dates);
+                if (charge.rent() == 0) leftSubtitle = Ledger.money(charge.paid()) + " paid";
+                else if (charge.balance() == 0) leftSubtitle = Ledger.money(charge.paid()) + " · Paid";
+                else leftSubtitle = Ledger.money(charge.paid()) + " paid · " + Ledger.money(charge.balance()) + " due";
+                if (covered.size() == 1) {
+                    JSONObject receipt = covered.get(0).receipt();
+                    Ledger.PaymentBasis basis = Ledger.PaymentBasis.of(receipt);
+                    if (basis != Ledger.PaymentBasis.LEGACY) leftSubtitle += " · " + basis.label;
+                    if (receipt.optLong("amount") > covered.get(0).amount()) {
+                        leftSubtitle += " · From " + Ledger.money(receipt.optLong("amount"));
+                    }
+                } else {
+                    leftSubtitle += " · " + covered.size() + " payments";
+                }
+            } else {
+                leftTitle = charge.rent() == 0 ? "Rent unrecorded"
+                        : charge.due().isAfter(today) ? "Due " + date(charge.due().toString())
+                        : "Unpaid · Due " + date(charge.due().toString());
+                leftSubtitle = charge.rent() == 0 ? "No payment recorded" : Ledger.money(charge.balance()) + " due";
+            }
+
+            List<MainActivity.CardAction> actions = new ArrayList<>();
+            if (charge.balance() > 0 || covered.isEmpty()) {
+                actions.add(new MainActivity.CardAction("Pay", Ui.GREEN, Ui.SOFT,
+                        () -> app.recordPayment(property, unit, tenant, charge.month(), charge.balance())));
+            }
+            if (!covered.isEmpty()) {
+                actions.add(new MainActivity.CardAction("Edit", Ui.GREEN, Ui.SOFT, covered.size() == 1
+                        ? () -> app.editRentPayment(property, unit, tenant, covered.get(0).receipt())
+                        : () -> chooseReceiptForMonth(property, unit, tenant, covered)));
+            }
+            if (charge.balance() > 0) {
+                actions.add(new MainActivity.CardAction("Remind", Ui.GREEN, Ui.SOFT, () -> app.remind(charge)));
+            }
+            if (covered.size() == 1 && charge.balance() == 0) {
+                JSONObject receipt = covered.get(0).receipt();
+                actions.add(new MainActivity.CardAction("Receipt", Ui.GREEN, Ui.SOFT,
+                        () -> receiptDetails(property, unit, tenant, receipt)));
+            } else {
+                actions.add(new MainActivity.CardAction("Details", Ui.GREEN, Ui.SOFT, () -> app.showCharge(charge)));
+            }
+            app.historyCard(Ui.GREEN_CARD_LINE, Ui.GREEN, leftTitle, leftSubtitle, monthLabel(month.toString()),
+                    () -> app.showCharge(charge), null, Ui.SOFT, actions);
         }
 
         app.section("Rent changes", "Adjust rent", () -> changeRent(tenant, null));
@@ -499,10 +577,24 @@ final class RentalScreens {
         }
     }
 
+    private void chooseReceiptForMonth(JSONObject property, JSONObject unit, JSONObject tenant,
+                                       List<MonthAllocation> covered) {
+        String[] choices = covered.stream().map(item -> {
+            String received = item.receipt().optString("date");
+            return (received.isEmpty() ? "Payment" : date(received)) + " · " + Ledger.money(item.amount());
+        }).toArray(String[]::new);
+        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Choose payment to edit")
+                .setItems(choices, (d, which) -> app.editRentPayment(property, unit, tenant, covered.get(which).receipt()))
+                .setNegativeButton("Cancel", null));
+    }
+
     private void receiptDetails(JSONObject property, JSONObject unit, JSONObject tenant, JSONObject receipt) {
         MainActivity.Form form = app.new Form("Rent payment");
         String received = receipt.optString("date");
-        form.note(Ledger.money(receipt.optLong("amount")) + (received.isEmpty() ? "" : " received on " + date(received)));
+        Ledger.PaymentBasis basis = Ledger.PaymentBasis.of(receipt);
+        form.note(Ledger.money(receipt.optLong("amount"))
+                + (received.isEmpty() ? "" : " received on " + date(received))
+                + (basis == Ledger.PaymentBasis.LEGACY ? "" : "\nBasis: " + basis.label));
         for (JSONObject allocation : Ledger.allocations(receipt)) {
             YearMonth month = YearMonth.parse(allocation.optString("month"));
             String kind = "";
@@ -570,7 +662,7 @@ final class RentalScreens {
                 }
                 id[0] = tenant.optString("id");
             });
-            app.tenant(id[0]);
+            app.finishTenantEdit(id[0]);
         });
         if (existing != null) {
             app.ui.gap(app.body, 8);
@@ -592,7 +684,7 @@ final class RentalScreens {
         form.show("Save move-out", () -> {
             LocalDate date = end.date();
             app.mutate(root -> {
-                JSONObject current = app.tenant(root);
+                JSONObject current = Ledger.require(app.unit(root), "tenants", tenant.optString("id"));
                 checkEdit(tenant, current, "start", "end");
                 LocalDate start = LocalDate.parse(current.optString("start"));
                 Ledger.validateTenancy(app.unit(root), current.optString("id"), start, date);

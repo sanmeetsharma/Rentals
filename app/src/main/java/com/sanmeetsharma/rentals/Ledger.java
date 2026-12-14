@@ -9,6 +9,7 @@ import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -20,6 +21,8 @@ import java.util.Objects;
 final class Ledger {
     static final ZoneId INDIA = ZoneId.of("Asia/Kolkata");
     private static final Locale IN = Locale.forLanguageTag("en-IN");
+    private static final DateTimeFormatter MONTH_LABEL = DateTimeFormatter.ofPattern("MMMM uuuu", Locale.ENGLISH);
+    private static final DateTimeFormatter DATE_LABEL = DateTimeFormatter.ofPattern("d MMM uuuu", Locale.ENGLISH);
 
     record Charge(JSONObject property, JSONObject unit, JSONObject tenant, YearMonth month, LocalDate due,
                   long rent, long paid) {
@@ -180,9 +183,42 @@ final class Ledger {
         return total;
     }
 
+    static long advanceReceived(JSONObject tenant, LocalDate today) {
+        long total = 0;
+        for (JSONObject receipt : rows(tenant, "payments")) {
+            for (JSONObject allocation : allocations(receipt)) {
+                YearMonth month = YearMonth.parse(allocation.optString("month"));
+                Charge charge = charge(null, null, tenant, month, 0);
+                if (charge != null && charge.due().isAfter(today)) total += allocation.optLong("amount");
+            }
+        }
+        return total;
+    }
+
+    enum PaymentBasis {
+        DUE("Due basis"), ADVANCE("Advance"), LEGACY("Automatic (existing)");
+
+        final String label;
+
+        PaymentBasis(String label) { this.label = label; }
+
+        static PaymentBasis of(JSONObject receipt) {
+            return switch (receipt.optString("basis")) {
+                case "DUE" -> DUE;
+                case "ADVANCE" -> ADVANCE;
+                default -> LEGACY;
+            };
+        }
+    }
+
     static JSONObject recordPayment(JSONObject tenant, LocalDate received, YearMonth startingMonth, long amount,
                                     String notes, LocalDate today) throws JSONException {
-        return savePayment(tenant, null, received, startingMonth, amount, notes, today);
+        return recordPayment(tenant, received, startingMonth, amount, notes, today, PaymentBasis.LEGACY);
+    }
+
+    static JSONObject recordPayment(JSONObject tenant, LocalDate received, YearMonth startingMonth, long amount,
+                                    String notes, LocalDate today, PaymentBasis basis) throws JSONException {
+        return savePayment(tenant, null, received, startingMonth, amount, notes, today, basis);
     }
 
     static YearMonth paymentStartingMonth(JSONObject payment) {
@@ -196,37 +232,84 @@ final class Ledger {
 
     static void editPayment(JSONObject tenant, JSONObject payment, LocalDate received, YearMonth startingMonth,
                             long amount, String notes, LocalDate today) throws JSONException {
-        savePayment(tenant, payment, received, startingMonth, amount, notes, today);
+        editPayment(tenant, payment, received, startingMonth, amount, notes, today, PaymentBasis.of(payment));
+    }
+
+    static void editPayment(JSONObject tenant, JSONObject payment, LocalDate received, YearMonth startingMonth,
+                            long amount, String notes, LocalDate today, PaymentBasis basis) throws JSONException {
+        savePayment(tenant, payment, received, startingMonth, amount, notes, today, basis);
     }
 
     private static JSONObject savePayment(JSONObject tenant, JSONObject payment, LocalDate received,
-                                          YearMonth startingMonth, long amount, String notes, LocalDate today)
+                                          YearMonth startingMonth, long amount, String notes, LocalDate today,
+                                          PaymentBasis basis)
             throws JSONException {
         if (received.isAfter(today)) throw new IllegalArgumentException("Payment date cannot be in the future.");
         if (amount <= 0) throw new IllegalArgumentException("Enter a positive payment amount.");
-        if (payment != null && payment.optLong("amount") == amount
+        if (payment != null && payment.optLong("amount") == amount && PaymentBasis.of(payment) == basis
+                && (basis == PaymentBasis.LEGACY || received.toString().equals(payment.optString("date")))
                 && Objects.equals(paymentStartingMonth(payment), startingMonth)) {
             return payment.put("date", received.toString()).put("notes", notes);
         }
         YearMonth first = startingMonth == null ? firstMonth(tenant) : startingMonth;
-        if (charge(null, null, tenant, first, 0) == null) {
+        Charge startCharge = charge(null, null, tenant, first, 0);
+        if (startCharge == null) {
             throw new IllegalArgumentException("Choose a starting month within the tenancy.");
         }
+        YearMonth receivedMonth = YearMonth.from(received);
+        if (startingMonth != null) {
+            boolean dueAfterReceived = startCharge.due().isAfter(received);
+            if (basis == PaymentBasis.DUE && dueAfterReceived) {
+                throw new IllegalArgumentException(first.format(MONTH_LABEL) + " is not due on "
+                        + received.format(DATE_LABEL) + ". Choose Advance instead.");
+            }
+            if (basis == PaymentBasis.ADVANCE && !dueAfterReceived) {
+                throw new IllegalArgumentException(first.format(MONTH_LABEL) + " is already due on "
+                        + received.format(DATE_LABEL) + ". Choose Due basis instead.");
+            }
+        } else if (basis == PaymentBasis.ADVANCE && first.isBefore(receivedMonth)) {
+            first = receivedMonth;
+        }
         Map<String, Long> amounts = paidByMonth(tenant, payment);
+        if (startingMonth != null) {
+            Charge chosen = charge(null, null, tenant, first, amounts.getOrDefault(first.toString(), 0L));
+            if (chosen.balance() == 0) {
+                if (chosen.rent() == 0) {
+                    throw new IllegalArgumentException("Record the monthly rent for " + first.format(MONTH_LABEL)
+                            + " before applying a payment to it.");
+                }
+                throw new IllegalArgumentException(first.format(MONTH_LABEL)
+                        + " is already paid. Edit the existing payment or choose another month.");
+            }
+        }
         JSONArray allocations = new JSONArray();
         long remaining = amount;
-        YearMonth last = YearMonth.of(2100, 12);
+        YearMonth last = basis == PaymentBasis.DUE ? receivedMonth : YearMonth.of(2100, 12);
         for (YearMonth month = first; remaining > 0 && !month.isAfter(last); month = month.plusMonths(1)) {
             String key = month.toString();
             Charge charge = charge(null, null, tenant, month, amounts.getOrDefault(key, 0L));
             if (charge == null) break;
+            boolean advance = charge.due().isAfter(received);
+            if (basis == PaymentBasis.DUE && advance) break;
+            if (basis == PaymentBasis.ADVANCE && !advance) continue;
             long allocated = Math.min(remaining, charge.balance());
             if (allocated == 0) continue;
             allocations.put(new JSONObject().put("month", key).put("amount", allocated));
             remaining -= allocated;
         }
+        if (allocations.length() == 0) {
+            if (basis == PaymentBasis.DUE) {
+                throw new IllegalArgumentException("No rent is due on " + received.format(DATE_LABEL)
+                        + ". Choose Advance for upcoming rent.");
+            }
+            if (basis == PaymentBasis.ADVANCE) {
+                throw new IllegalArgumentException("No unpaid advance month is left in this tenancy.");
+            }
+        }
         JSONObject receipt = payment == null ? create(tenant, "payments") : payment;
         receipt.remove("month");
+        if (basis == PaymentBasis.LEGACY) receipt.remove("basis");
+        else receipt.put("basis", basis.name());
         return receipt.put("date", received.toString()).put("amount", amount).put("notes", notes)
                 .put("applyFrom", startingMonth == null ? "" : startingMonth.toString()).put("allocations", allocations);
     }

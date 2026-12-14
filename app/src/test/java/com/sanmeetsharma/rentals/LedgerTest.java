@@ -136,4 +136,78 @@ public class LedgerTest {
         assertThrows(IllegalArgumentException.class, () -> Ledger.paise("1.001"));
         assertThrows(IllegalArgumentException.class, () -> Ledger.paise("-1"));
     }
+
+    @Test public void dueBasisCoversDueMonthsAndKeepsExcessAsUnallocatedCredit() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-10-01").put("dueDay", 5);
+        Ledger.create(tenant, "rates").put("month", "2026-10").put("amount", 100_000);
+        LocalDate received = LocalDate.of(2026, 12, 15);
+        JSONObject receipt = Ledger.recordPayment(tenant, received, null, 350_000, "Cash",
+                received, Ledger.PaymentBasis.DUE);
+
+        assertEquals("DUE", receipt.getString("basis"));
+        assertEquals(3, Ledger.allocations(receipt).size());
+        assertEquals(0, Ledger.outstanding(tenant, received));
+        assertEquals(0, Ledger.advanceReceived(tenant, received));
+        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2027, 1)).paid());
+        assertEquals(50_000, Ledger.credit(receipt));
+    }
+
+    @Test public void advanceBasisSkipsDueArrearsAndAppliesToFutureMonths() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-10-01").put("dueDay", 5);
+        Ledger.create(tenant, "rates").put("month", "2026-10").put("amount", 100_000);
+        LocalDate received = LocalDate.of(2026, 12, 15);
+        JSONObject receipt = Ledger.recordPayment(tenant, received, null, 150_000, "Advance",
+                received, Ledger.PaymentBasis.ADVANCE);
+
+        assertEquals("ADVANCE", receipt.getString("basis"));
+        assertEquals(300_000, Ledger.outstanding(tenant, received));
+        assertEquals(150_000, Ledger.advanceReceived(tenant, received));
+        assertEquals(100_000, Ledger.charge(null, null, tenant, YearMonth.of(2027, 1)).paid());
+        assertEquals(50_000, Ledger.charge(null, null, tenant, YearMonth.of(2027, 2)).paid());
+    }
+
+    @Test public void january2027SelectionRecordsAgainstJanuaryAndRejectsMismatchedBasisOrAlreadyPaidMonth() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-12-23").put("dueDay", 23);
+        Ledger.create(tenant, "rates").put("month", "2026-12").put("amount", 450_000);
+        LocalDate today = LocalDate.of(2026, 12, 15);
+        YearMonth january2027 = YearMonth.of(2027, 1);
+
+        assertThrows(IllegalArgumentException.class, () -> Ledger.recordPayment(
+                tenant, today, january2027, 450_000, "", today, Ledger.PaymentBasis.DUE));
+        assertThrows(IllegalArgumentException.class, () -> Ledger.recordPayment(
+                tenant, today, null, 450_000, "", today, Ledger.PaymentBasis.DUE));
+
+        JSONObject receipt = Ledger.recordPayment(tenant, today, january2027, 450_000, "",
+                today, Ledger.PaymentBasis.ADVANCE);
+        assertEquals(1, Ledger.allocations(receipt).size());
+        assertEquals("2027-01", Ledger.allocations(receipt).get(0).getString("month"));
+        assertEquals(450_000, Ledger.charge(null, null, tenant, january2027).paid());
+        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2027, 2)).paid());
+        assertEquals(450_000, Ledger.advanceReceived(tenant, today));
+
+        assertThrows(IllegalArgumentException.class, () -> Ledger.recordPayment(
+                tenant, today, january2027, 450_000, "", today, Ledger.PaymentBasis.ADVANCE));
+    }
+
+    @Test public void editingPaymentBasisOrDateRecalculatesAllocations() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-11-01").put("dueDay", 10);
+        Ledger.create(tenant, "rates").put("month", "2026-11").put("amount", 100_000);
+        LocalDate today = LocalDate.of(2026, 12, 15);
+        JSONObject receipt = Ledger.recordPayment(tenant, LocalDate.of(2026, 12, 5), null, 200_000, "",
+                today, Ledger.PaymentBasis.DUE);
+
+        assertEquals(1, Ledger.allocations(receipt).size());
+        assertEquals("2026-11", Ledger.allocations(receipt).get(0).getString("month"));
+        assertEquals(100_000, Ledger.credit(receipt));
+
+        Ledger.editPayment(tenant, receipt, today, null, 200_000, "", today, Ledger.PaymentBasis.DUE);
+        assertEquals(2, Ledger.allocations(receipt).size());
+        assertEquals("2026-12", Ledger.allocations(receipt).get(1).getString("month"));
+        assertEquals(0, Ledger.credit(receipt));
+
+        Ledger.editPayment(tenant, receipt, today, null, 200_000, "", today, Ledger.PaymentBasis.ADVANCE);
+        assertEquals(200_000, Ledger.outstanding(tenant, today));
+        assertEquals(100_000, Ledger.charge(null, null, tenant, YearMonth.of(2027, 1)).paid());
+        assertEquals(100_000, Ledger.charge(null, null, tenant, YearMonth.of(2027, 2)).paid());
+    }
 }

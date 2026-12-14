@@ -66,4 +66,31 @@ public class ElectricityTest {
         Electricity.saveLatest(unit, latest);
         assertEquals(1, Ledger.rows(unit, "bills").size());
     }
+
+    @Test public void parsesNoOutstandingAmountWithoutBillAndPreservesSavedBills() throws Exception {
+        JSONObject unit = new JSONObject().put("consumer", CONSUMER);
+        JSONObject bill = Ledger.create(unit, "bills").put("month", "2026-11").put("amount", 29_200);
+        Ledger.create(bill, "payments").put("amount", 29_200).put("date", "2026-12-01");
+
+        String portalHtml = "<form><input name=\"conID\" value=\"000000000001\"></form><p>No outstanding amount</p>";
+        JSONObject latest = HpseblLatestBill.parse(portalHtml, CONSUMER);
+        assertEquals("clear", latest.getString("status"));
+        assertEquals("No outstanding amount", latest.getString("message"));
+        assertFalse(latest.has("month"));
+        assertFalse(latest.has("invoice"));
+
+        Electricity.saveLatest(unit, latest);
+        assertEquals(1, Ledger.rows(unit, "bills").size());
+        assertEquals("Paid", Electricity.localStatus(bill));
+        assertNull(Electricity.providerStatus(unit, bill));
+        String summary = ElectricityScreens.providerSummaryText(unit.getJSONObject("electricityStatus"),
+                CONSUMER, false, false);
+        assertTrue(summary.contains("No outstanding amount"));
+        assertTrue(summary.contains("No bill supplied"));
+
+        assertThrows(IOException.class, () -> HpseblLatestBill.parse(portalHtml, "000000000002"));
+        assertThrows(IOException.class, () -> HpseblLatestBill.parse(
+                "<input id=\"hcid\" value=\"000000000001\"><div>No outstanding amount</div>", "000000000002"));
+        assertEquals("clear", HpseblLatestBill.parse("<div>No outstanding amount</div>", CONSUMER).getString("status"));
+    }
 }

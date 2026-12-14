@@ -107,6 +107,7 @@ final class ElectricityScreens {
     }
 
     void history(JSONObject unit) {
+        app.usePattern(Ui.BLUE_PATTERN_BG, Ui.BLUE_PATTERN_LINE);
         String consumer = unit.optString("consumer");
         app.heading("Bill history", unit.optString("name"), "Add bill", () -> editBill(null));
         LinearLayout online = electricityPanel("HPSEBL", consumer.isEmpty()
@@ -125,27 +126,132 @@ final class ElectricityScreens {
         if (bills.isEmpty()) app.info("No electricity bills saved.");
         for (JSONObject bill : bills) {
             JSONObject provider = Electricity.providerStatus(unit, bill);
+            List<JSONObject> payments = billPayments(bill);
             String details = Electricity.hasAmount(bill) ? Ledger.money(Electricity.amount(bill)) : "Bill amount unrecorded";
+            if (!payments.isEmpty()) {
+                String paidDate = payments.get(0).optString("date");
+                details += payments.size() == 1 && !paidDate.isEmpty()
+                        ? " · Paid " + date(paidDate)
+                        : " · " + Ledger.money(Electricity.recorded(bill)) + " recorded";
+            }
+            if (payments.stream().anyMatch(payment -> payment.has("proof"))) details += " · Proof attached";
+            if (bill.has("doc")) details += " · Bill attached";
             if (bill.has("consumer") && !consumer.equals(bill.optString("consumer")) && !bill.optString("consumer").isEmpty()) {
                 details += " · ID " + bill.optString("consumer");
             }
             String status = provider == null || onlineStatus(provider).isEmpty()
                     ? Electricity.localStatus(bill) : onlineStatus(provider);
-            app.card(monthLabel(bill.optString("month")), details, status, () -> app.bill(bill.optString("id")));
+            String billConsumer = bill.optString("consumer", consumer);
+            List<MainActivity.CardAction> actions = List.of(
+                    new MainActivity.CardAction("Pay", Ui.BLUE, Ui.BLUE_SOFT, () -> payBill(bill)),
+                    new MainActivity.CardAction("Proof", Ui.BLUE, Ui.BLUE_SOFT, () -> billProof(bill)),
+                    new MainActivity.CardAction("Show bill", Ui.BLUE, Ui.BLUE_SOFT, () -> showBill(bill, billConsumer)));
+            app.historyCard(Ui.BLUE_CARD_LINE, Ui.BLUE, monthLabel(bill.optString("month")), details, status,
+                    () -> app.bill(bill.optString("id")), () -> editBill(bill), Ui.BLUE_SOFT, actions);
         }
 
-        if (!consumer.isEmpty()) {
+        if (!consumer.isEmpty() || !bills.isEmpty()) {
             app.section("HPSEBL portal", "", null);
-            app.card("HPSEBL bill viewer", "", "Open", () ->
-                    app.startActivityForResult(new Intent(app, HpseblActivity.class)
-                            .putExtra("consumer", consumer).putExtra("property", app.propertyId)
-                            .putExtra("unit", app.unitId), REQUEST_HPSEBL));
-            app.card("HPSEBL bill history", "", "Open",
+            if (!consumer.isEmpty()) {
+                app.card("HPSEBL bill viewer", "Check latest bill on official portal", "Open", () ->
+                        app.startActivityForResult(new Intent(app, HpseblActivity.class)
+                                .putExtra("consumer", consumer).putExtra("property", app.propertyId)
+                                .putExtra("unit", app.unitId), REQUEST_HPSEBL));
+            }
+            app.card("HPSEBL bill history", "Official portal for older bills", "Open",
                     () -> app.launch(new Intent(Intent.ACTION_VIEW, Uri.parse(HpseblActivity.HISTORY_URL))));
         }
     }
 
+    private List<JSONObject> billPayments(JSONObject bill) {
+        List<JSONObject> payments = Ledger.rows(bill, "payments");
+        payments.sort(Comparator.comparing((JSONObject payment) -> payment.optString("date")).reversed());
+        return payments;
+    }
+
+    private void payBill(JSONObject bill) {
+        List<JSONObject> payments = billPayments(bill);
+        long remaining = Electricity.hasAmount(bill) ? Electricity.amount(bill) - Electricity.recorded(bill) : 0;
+        if (payments.isEmpty() || !Electricity.hasAmount(bill) || remaining > 0) {
+            editPayment(bill, null);
+            return;
+        }
+        if (payments.size() == 1) {
+            app.showPrivateDialog(new AlertDialog.Builder(app)
+                    .setTitle(monthLabel(bill.optString("month")) + " payment")
+                    .setMessage("This bill already has a recorded payment.")
+                    .setPositiveButton("Edit payment", (d, w) -> editPayment(bill, payments.get(0)))
+                    .setNeutralButton("Record another", (d, w) -> editPayment(bill, null))
+                    .setNegativeButton("Cancel", null));
+        } else {
+            String[] labels = new String[payments.size() + 1];
+            for (int i = 0; i < payments.size(); i++) {
+                JSONObject p = payments.get(i);
+                labels[i] = "Edit " + Ledger.money(p.optLong("amount")) + " · " + date(p.optString("date"));
+            }
+            labels[payments.size()] = "Record another payment";
+            app.showPrivateDialog(new AlertDialog.Builder(app)
+                    .setTitle(monthLabel(bill.optString("month")) + " payments")
+                    .setItems(labels, (d, which) -> editPayment(bill,
+                            which < payments.size() ? payments.get(which) : null))
+                    .setNegativeButton("Cancel", null));
+        }
+    }
+
+    private void billProof(JSONObject bill) {
+        List<JSONObject> payments = billPayments(bill);
+        String billId = bill.optString("id");
+        if (payments.isEmpty()) {
+            app.showPrivateDialog(new AlertDialog.Builder(app)
+                    .setTitle("No payment recorded")
+                    .setMessage("Record a payment first, then attach its receipt or screenshot.")
+                    .setPositiveButton("Record payment", (d, w) -> editPayment(bill, null))
+                    .setNegativeButton("Cancel", null));
+        } else if (payments.size() == 1) {
+            JSONObject payment = payments.get(0);
+            JSONObject proof = payment.optJSONObject("proof");
+            if (proof == null) app.library().paymentProofPicker(billId, payment.optString("id"));
+            else app.library().paymentProofMenu(proof, billId, payment.optString("id"));
+        } else {
+            String[] labels = payments.stream().map(payment -> {
+                JSONObject proof = payment.optJSONObject("proof");
+                return Ledger.money(payment.optLong("amount")) + " · " + date(payment.optString("date"))
+                        + (proof == null ? " · Attach proof" : " · View proof");
+            }).toArray(String[]::new);
+            app.showPrivateDialog(new AlertDialog.Builder(app)
+                    .setTitle("Payment proof")
+                    .setItems(labels, (d, which) -> {
+                        JSONObject payment = payments.get(which);
+                        JSONObject proof = payment.optJSONObject("proof");
+                        if (proof == null) app.library().paymentProofPicker(billId, payment.optString("id"));
+                        else app.library().paymentProofMenu(proof, billId, payment.optString("id"));
+                    })
+                    .setNegativeButton("Cancel", null));
+        }
+    }
+
+    private void showBill(JSONObject bill, String consumer) {
+        JSONObject document = bill.optJSONObject("doc");
+        if (document != null) {
+            app.library().preview(document);
+            return;
+        }
+        AlertDialog.Builder dialog = new AlertDialog.Builder(app)
+                .setTitle(monthLabel(bill.optString("month")) + " bill")
+                .setMessage("No bill file is attached for this month yet.")
+                .setPositiveButton("Attach bill", (d, w) -> app.library().attachmentPicker("bill", bill.optString("id")))
+                .setNegativeButton("Cancel", null);
+        if (!consumer.isEmpty()) {
+            dialog.setNeutralButton("HPSEBL bill viewer", (d, w) ->
+                    app.startActivityForResult(new Intent(app, HpseblActivity.class)
+                            .putExtra("consumer", consumer).putExtra("property", app.propertyId)
+                            .putExtra("unit", app.unitId), REQUEST_HPSEBL));
+        }
+        app.showPrivateDialog(dialog);
+    }
+
     void bill() {
+        app.usePattern(Ui.BLUE_PATTERN_BG, Ui.BLUE_PATTERN_LINE);
         JSONObject unit = app.unit(app.state);
         JSONObject bill = app.bill(app.state);
         String consumer = bill.optString("consumer", unit.optString("consumer"));
@@ -201,20 +307,32 @@ final class ElectricityScreens {
 
     private String providerSummary(JSONObject unit) {
         String consumer = unit.optString("consumer");
-        if (!HpseblLatestBill.validConsumer(consumer)) return "HPSEBL requires a 12-digit consumer ID.";
-        JSONObject latest = unit.optJSONObject("electricityStatus");
-        if (refreshing.contains(consumer)) return "Checking HPSEBL…";
-        String status = latest == null ? "" : onlineStatus(latest);
-        if (latest == null) {
-            return failed.contains(consumer) ? "HPSEBL unavailable. Tap Refresh to try again." : "Awaiting HPSEBL check.";
-        }
-        String checked = CHECKED.format(Instant.parse(latest.optString("checked")));
-        String summary = status.isEmpty() ? "HPSEBL did not report a live payment status." : "HPSEBL · " + status;
-        if (latest.has("month")) summary += " · " + monthLabel(latest.optString("month"));
-        return summary + "\n" + (failed.contains(consumer) ? "Refresh failed · Last checked " : "Checked ") + checked;
+        return providerSummaryText(unit.optJSONObject("electricityStatus"), consumer,
+                refreshing.contains(consumer), failed.contains(consumer));
     }
 
-    private static String onlineStatus(JSONObject provider) {
+    static String providerSummaryText(JSONObject latest, String consumer, boolean isRefreshing, boolean isFailed) {
+        if (!HpseblLatestBill.validConsumer(consumer)) return "HPSEBL requires a 12-digit consumer ID.";
+        if (isRefreshing) return "Checking HPSEBL…";
+        if (latest == null) {
+            return isFailed ? "HPSEBL unavailable. Tap Refresh to try again." : "Awaiting HPSEBL check.";
+        }
+        String checked = CHECKED.format(Instant.parse(latest.optString("checked")));
+        if ("clear".equals(latest.optString("status"))) {
+            String message = latest.optString("message", "No outstanding amount");
+            return "HPSEBL · " + message + "\nNo bill supplied · "
+                    + (isFailed ? "Refresh failed · Last checked " : "Checked ") + checked;
+        }
+        String status = onlineStatus(latest);
+        String summary = status.isEmpty() ? "HPSEBL did not report a live payment status." : "HPSEBL · " + status;
+        if (latest.has("month")) summary += " · " + monthLabel(latest.optString("month"));
+        return summary + "\n" + (isFailed ? "Refresh failed · Last checked " : "Checked ") + checked;
+    }
+
+    static String onlineStatus(JSONObject provider) {
+        if ("clear".equals(provider.optString("status"))) {
+            return provider.optString("message", "No outstanding amount");
+        }
         String status = switch (provider.optString("status")) {
             case "paid" -> "Paid";
             case "unpaid" -> "Unpaid";

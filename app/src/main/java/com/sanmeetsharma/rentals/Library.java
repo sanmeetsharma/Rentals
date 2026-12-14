@@ -454,7 +454,7 @@ final class Library {
         }
     }
 
-    private void preview(JSONObject doc) {
+    void preview(JSONObject doc) {
         if (app.busy) return;
         app.busy = true;
         IO.submit(() -> {

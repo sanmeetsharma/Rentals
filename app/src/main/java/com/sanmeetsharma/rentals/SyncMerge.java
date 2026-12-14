@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Set;
 
 final class SyncMerge {
-    private static final Set<String> PAYMENT_PLAN_FIELDS = Set.of("amount", "month", "applyFrom", "allocations");
+    private static final Set<String> PAYMENT_PLAN_FIELDS = Set.of("amount", "month", "applyFrom", "allocations", "basis");
     enum Preference { ASK, EARLIER, LATER }
 
     static final class Conflict extends Exception {

@@ -35,8 +35,8 @@ final class HpseblLatestBill {
         if (!validConsumer(consumer)) throw new IOException("HPSEBL requires a 12-digit consumer ID.");
         HttpsURLConnection connection = (HttpsURLConnection) new URL(HpseblActivity.BILL_URL).openConnection();
         connection.setInstanceFollowRedirects(false);
-        connection.setConnectTimeout(8_000);
-        connection.setReadTimeout(10_000);
+        connection.setConnectTimeout(12_000);
+        connection.setReadTimeout(15_000);
         connection.setUseCaches(false);
         connection.setRequestMethod("POST");
         connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
@@ -76,11 +76,26 @@ final class HpseblLatestBill {
         }
         Element accountField = doc.selectFirst("input#hcid, input[name=hcid]");
         Element invoiceField = doc.selectFirst("input#hbno, input[name=hbno]");
+        Element consumerInput = doc.selectFirst("input#conID, input[name=conID]");
         String account = accountField == null ? first(fields, "consumer id", "consumer number", "consumer no.", "consumer no")
                 : accountField.val().trim();
         String invoice = invoiceField == null ? first(fields, "bill number", "bill no.", "bill no", "invoice number", "invoice no.")
                 : invoiceField.val().trim();
-        if (!consumer.equals(account.replaceAll("\\s+", "")) || !invoice.matches("[A-Za-z0-9/._-]{1,80}")) {
+        String normalizedAccount = account.replaceAll("\\s+", "");
+        String inputAccount = consumerInput == null ? "" : consumerInput.val().replaceAll("\\s+", "");
+        if (!consumer.equals(normalizedAccount) || !invoice.matches("[A-Za-z0-9/._-]{1,80}")) {
+            if ((!normalizedAccount.isEmpty() && !consumer.equals(normalizedAccount))
+                    || (!inputAccount.isEmpty() && !consumer.equals(inputAccount))) {
+                throw new IOException("HPSEBL did not return a verified statement for this consumer.");
+            }
+            String text = (doc.text() + " " + String.join(" ", doc.select("input").eachAttr("value")))
+                    .replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+            if (text.matches(".*\\bno\\s+outstanding\\s+amount\\b.*")) {
+                return new JSONObject().put("consumer", consumer)
+                        .put("checked", Instant.now().toString())
+                        .put("status", "clear")
+                        .put("message", "No outstanding amount");
+            }
             throw new IOException("HPSEBL did not return a verified statement for this consumer.");
         }
 

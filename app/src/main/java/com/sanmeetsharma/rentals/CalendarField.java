@@ -28,6 +28,7 @@ final class CalendarField {
     private final LocalDate latest;
     private final TextView button;
     private LocalDate selected;
+    private Runnable changed;
 
     CalendarField(SecureActivity app, String label, LocalDate selected, boolean monthOnly, boolean optional, LocalDate latest) {
         this.app = app;
@@ -42,6 +43,7 @@ final class CalendarField {
     TextView view() { return button; }
     LocalDate date() { return selected; }
     YearMonth month() { return selected == null ? null : YearMonth.from(selected); }
+    void onChange(Runnable callback) { changed = callback; }
 
     private void select(LocalDate value) {
         selected = value;
@@ -49,6 +51,7 @@ final class CalendarField {
                 : value.format(monthOnly ? MONTH : DAY);
         button.setText(text);
         button.setContentDescription(label + ", " + text);
+        if (changed != null) changed.run();
     }
 
     private LocalDate initial() {

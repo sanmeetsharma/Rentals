@@ -102,6 +102,31 @@ public class SyncMergeTest {
         assertEquals(70_000, Ledger.allocations(payment).get(0).getLong("amount"));
     }
 
+    @Test public void keepsPaymentBasisConflictsTogetherDuringSyncMerge() throws Exception {
+        JSONObject base = state();
+        JSONObject unit = Ledger.create(Ledger.require(base, "properties", "property"), "units");
+        JSONObject tenant = Ledger.create(unit, "tenants").put("start", "2026-11-01").put("dueDay", 5);
+        Ledger.create(tenant, "rates").put("month", "2026-11").put("amount", 100_000);
+        LocalDate today = LocalDate.of(2026, 12, 15);
+        String id = Ledger.recordPayment(tenant, today, null, 100_000, "", today, Ledger.PaymentBasis.DUE)
+                .getString("id");
+        JSONObject earlier = new JSONObject(base.toString());
+        JSONObject later = new JSONObject(base.toString());
+        JSONObject first = firstTenant(earlier);
+        JSONObject second = firstTenant(later);
+        Ledger.editPayment(first, Ledger.require(first, "payments", id), today, null, 100_000, "Advance note",
+                today, Ledger.PaymentBasis.ADVANCE);
+        Ledger.editPayment(second, Ledger.require(second, "payments", id), today, YearMonth.of(2026, 12), 100_000, "",
+                today, Ledger.PaymentBasis.DUE);
+
+        assertThrows(SyncMerge.Conflict.class, () -> SyncMerge.merge(base, earlier, later, SyncMerge.Preference.ASK));
+        JSONObject merged = firstTenant(SyncMerge.merge(base, earlier, later, SyncMerge.Preference.EARLIER));
+        JSONObject payment = Ledger.require(merged, "payments", id);
+        assertEquals("ADVANCE", payment.getString("basis"));
+        assertEquals("2027-01", Ledger.allocations(payment).get(0).getString("month"));
+        assertEquals("Advance note", payment.getString("notes"));
+    }
+
     private JSONObject firstTenant(JSONObject state) throws Exception {
         return Ledger.require(state, "properties", "property").getJSONArray("units").getJSONObject(0)
                 .getJSONArray("tenants").getJSONObject(0);
