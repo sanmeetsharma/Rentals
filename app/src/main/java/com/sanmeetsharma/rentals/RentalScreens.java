@@ -193,7 +193,7 @@ final class RentalScreens {
         }
         rentSummary(unit, tenant, today);
         if (tenant != null) tenantIdCard(tenant);
-        entries(property, unit, tenant, false);
+        entries(property, unit, tenant);
 
         List<JSONObject> history = Ledger.rows(unit, "tenants");
         history.sort(Comparator.comparing((JSONObject other) -> other.optString("start")).reversed());
@@ -277,7 +277,7 @@ final class RentalScreens {
         tenantDetails(tenant, false);
         rentSummary(unit, tenant, today);
         tenantIdCard(tenant);
-        entries(property, unit, tenant, true);
+        entries(property, unit, tenant);
     }
 
     private void tenantDetails(JSONObject tenant, boolean onUnitPage) {
@@ -410,38 +410,94 @@ final class RentalScreens {
         app.ui.gap(app.body, 8);
     }
 
-    private void entries(JSONObject property, JSONObject unit, JSONObject tenant, boolean tenantPage) {
+    private void entries(JSONObject property, JSONObject unit, JSONObject tenant) {
         LinearLayout row = app.ui.horizontal();
         row.setGravity(Gravity.TOP);
-        app.ui.weight(row, entryColumn("Rent entry", "Rent history", R.drawable.ic_rent, Ui.GREEN, Ui.SOFT,
-                () -> chooseRentTenant(unit, tenant, next -> app.recordPayment(property, unit, next, null, 0),
-                        app::editTenant),
-                () -> chooseRentTenant(unit, tenantPage ? tenant : null, next -> app.rentHistory(next.optString("id")),
-                        () -> app.rentHistory(""))));
+        String rentSummary;
+        int rentSummaryColor;
+        if (tenant == null) {
+            rentSummary = Ledger.rows(unit, "tenants").isEmpty() ? "No tenant" : "Past tenancies";
+            rentSummaryColor = Ui.MUTED;
+        } else {
+            LocalDate today = Ledger.today();
+            long outstanding = Ledger.outstanding(tenant, today);
+            if (outstanding > 0) {
+                rentSummary = Ledger.money(outstanding) + " outstanding";
+                rentSummaryColor = Ui.RED;
+            } else {
+                YearMonth thisMonth = YearMonth.from(today);
+                Ledger.Charge nextDue = Ledger.nextUnpaid(property, unit, tenant, thisMonth.plusMonths(1));
+                long advance = Ledger.advanceReceived(tenant, today);
+                if (nextDue != null && !YearMonth.from(nextDue.due()).isAfter(thisMonth)) {
+                    boolean dueToday = today.equals(nextDue.due());
+                    rentSummary = (dueToday ? "Due today · " : "Due " + date(nextDue.due().toString()) + " · ")
+                            + Ledger.money(nextDue.balance());
+                    rentSummaryColor = dueToday ? Ui.RED : Ui.MUTED;
+                } else if (advance > 0) {
+                    rentSummary = "Advance " + Ledger.money(advance);
+                    rentSummaryColor = Ui.MUTED;
+                } else {
+                    rentSummary = "₹0 outstanding";
+                    rentSummaryColor = Ui.MUTED;
+                }
+            }
+        }
+
+        String billSummary;
+        int billSummaryColor = Ui.MUTED;
+        long billOutstanding = Electricity.outstanding(unit);
+        if (billOutstanding > 0) {
+            billSummary = Ledger.money(billOutstanding) + " outstanding";
+            billSummaryColor = Ui.RED;
+        } else {
+            int unrecorded = Electricity.unrecordedBills(unit);
+            JSONObject latest = unit.optJSONObject("electricityStatus");
+            if (unrecorded > 0) {
+                billSummary = unrecorded == 1 ? "1 bill unrecorded" : unrecorded + " bills unrecorded";
+            } else if (latest != null && "clear".equals(latest.optString("status"))
+                    && unit.optString("consumer").equals(latest.optString("consumer"))) {
+                billSummary = "No outstanding amount";
+            } else if (!Ledger.rows(unit, "bills").isEmpty()) {
+                billSummary = "All bills paid";
+            } else if (!unit.optString("consumer").isEmpty()) {
+                billSummary = "No bills saved";
+            } else {
+                billSummary = "Add consumer ID";
+            }
+        }
+
+        row.addView(detailTile("Rent", rentSummary, rentSummaryColor, R.drawable.ic_rent, Ui.GREEN, Ui.SOFT,
+                () -> chooseRentTenant(unit, tenant, next -> app.rentHistory(next.optString("id")),
+                        () -> app.rentHistory(""))), new LinearLayout.LayoutParams(0, -1, 1));
         row.addView(new View(app), new LinearLayout.LayoutParams(app.ui.dp(10), 1));
-        app.ui.weight(row, entryColumn("Electricity bill entry", "Bill history", R.drawable.ic_bolt, Ui.BLUE, Ui.BLUE_SOFT,
-                () -> electricity.entry(unit), app::electricityHistory));
+        row.addView(detailTile("Electricity bill", billSummary, billSummaryColor, R.drawable.ic_bolt, Ui.BLUE, Ui.BLUE_SOFT,
+                app::electricityHistory), new LinearLayout.LayoutParams(0, -1, 1));
         app.ui.gap(app.body, 4);
         app.body.addView(row);
     }
 
-    private LinearLayout entryColumn(String label, String history, int icon, int color, int tint,
-                                     Runnable entry, Runnable openHistory) {
-        LinearLayout column = app.ui.vertical();
+    private LinearLayout detailTile(String label, String preview, int previewColor, int icon, int color, int tint,
+                                    Runnable openDetails) {
         LinearLayout tile = app.ui.vertical();
-        tile.setPadding(app.ui.dp(13), app.ui.dp(11), app.ui.dp(13), app.ui.dp(10));
-        tile.setMinimumHeight(app.ui.dp(106));
-        tile.addView(app.ui.iconBadge(icon, color, Color.WHITE));
-        app.ui.gap(tile, 7);
-        var caption = app.ui.text(label, 16, color, true);
-        caption.setMinLines(2);
-        tile.addView(caption);
-        tile.setContentDescription(label);
-        app.ui.click(tile, tint, 17, Color.TRANSPARENT, entry);
-        column.addView(tile);
-        app.ui.gap(column, 5);
-        column.addView(app.ui.button(history, R.drawable.ic_history, color, Color.TRANSPARENT, openHistory));
-        return column;
+        tile.setPadding(app.ui.dp(13), app.ui.dp(12), app.ui.dp(13), app.ui.dp(12));
+        tile.setMinimumHeight(app.ui.dp(116));
+        LinearLayout top = app.ui.horizontal();
+        top.addView(app.ui.iconBadge(icon, color, Color.WHITE));
+        View spacer = new View(app);
+        app.ui.weight(top, spacer);
+        View arrow = app.ui.icon(R.drawable.ic_chevron, color, 20);
+        arrow.setRotation(-90f);
+        top.addView(arrow, new LinearLayout.LayoutParams(app.ui.dp(24), app.ui.dp(24)));
+        tile.addView(top);
+        app.ui.gap(tile, 8);
+        tile.addView(app.ui.text(label, 16, color, true));
+        app.ui.gap(tile, 4);
+        var previewView = app.ui.text(preview, 13, previewColor, previewColor == Ui.RED);
+        previewView.setMinLines(2);
+        tile.addView(previewView);
+        tile.setContentDescription(label + ", " + preview + ", open details");
+        app.ui.click(tile, tint, 17, Color.TRANSPARENT, openDetails);
+        return tile;
     }
 
     private void chooseRentTenant(JSONObject unit, JSONObject preferred, Consumer<JSONObject> action, Runnable empty) {
@@ -474,7 +530,7 @@ final class RentalScreens {
             return;
         }
         LocalDate today = Ledger.today();
-        app.heading("Rent history", tenant.optString("name"), "Record payment",
+        app.heading("Rent history", tenant.optString("name"), "Add payment",
                 () -> app.recordPayment(property, unit, tenant, null, 0));
         long outstanding = Ledger.outstanding(tenant, today);
         List<JSONObject> receipts = Ledger.rows(tenant, "payments");

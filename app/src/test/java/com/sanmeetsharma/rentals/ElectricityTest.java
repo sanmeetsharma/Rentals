@@ -92,5 +92,11 @@ public class ElectricityTest {
         assertThrows(IOException.class, () -> HpseblLatestBill.parse(
                 "<input id=\"hcid\" value=\"000000000001\"><div>No outstanding amount</div>", "000000000002"));
         assertEquals("clear", HpseblLatestBill.parse("<div>No outstanding amount</div>", CONSUMER).getString("status"));
+        assertEquals(0, Electricity.outstanding(unit));
+
+        Ledger.create(unit, "bills").put("month", "2026-12").put("amount", 40_000);
+        assertEquals(40_000, Electricity.outstanding(unit));
+        Ledger.create(unit, "bills").put("month", "2027-01");
+        assertEquals(1, Electricity.unrecordedBills(unit));
     }
 }

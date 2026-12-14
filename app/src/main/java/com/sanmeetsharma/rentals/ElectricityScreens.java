@@ -79,27 +79,6 @@ final class ElectricityScreens {
         }
     }
 
-    void entry(JSONObject unit) {
-        List<JSONObject> bills = savedBills(unit);
-        if (bills.isEmpty()) {
-            editBill(null);
-            return;
-        }
-        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Electricity bill entry")
-                .setItems(new String[]{"Add bill", "Record bill payment"}, (d, which) -> {
-                    if (which == 0) editBill(null);
-                    else if (bills.size() == 1) editPayment(bills.get(0), null);
-                    else {
-                        String[] months = bills.stream().map(bill -> monthLabel(bill.optString("month"))
-                                        + " · " + Electricity.localStatus(bill))
-                                .toArray(String[]::new);
-                        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Choose a bill")
-                                .setItems(months, (pick, index) -> editPayment(bills.get(index), null))
-                                .setNegativeButton("Cancel", null));
-                    }
-                }).setNegativeButton("Cancel", null));
-    }
-
     private List<JSONObject> savedBills(JSONObject unit) {
         List<JSONObject> bills = Ledger.rows(unit, "bills");
         bills.sort(Comparator.comparing((JSONObject bill) -> bill.optString("month")).reversed());

@@ -13,6 +13,22 @@ final class Electricity {
         return Ledger.rows(bill, "payments").stream().mapToLong(payment -> payment.optLong("amount")).sum();
     }
 
+    static long outstanding(JSONObject unit) {
+        long total = 0;
+        for (JSONObject bill : Ledger.rows(unit, "bills")) {
+            if (hasAmount(bill)) total += Math.max(0, amount(bill) - recorded(bill));
+        }
+        return total;
+    }
+
+    static int unrecordedBills(JSONObject unit) {
+        int count = 0;
+        for (JSONObject bill : Ledger.rows(unit, "bills")) {
+            if (!hasAmount(bill) && recorded(bill) == 0) count++;
+        }
+        return count;
+    }
+
     static boolean hasAmount(JSONObject bill) { return bill.has("amount") || bill.has("providerAmount"); }
 
     static long amount(JSONObject bill) { return bill.optLong("amount", bill.optLong("providerAmount")); }
