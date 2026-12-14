@@ -128,6 +128,22 @@ final class Ledger {
         }
     }
 
+    enum CollectionCycle {
+        DUE("Due basis"), ADVANCE("Advance");
+
+        final String label;
+
+        CollectionCycle(String label) { this.label = label; }
+
+        static CollectionCycle of(JSONObject tenant) {
+            return "ADVANCE".equals(tenant.optString("cycle")) ? ADVANCE : DUE;
+        }
+
+        static CollectionCycle fromLabel(String label) {
+            return ADVANCE.label.equals(label) ? ADVANCE : DUE;
+        }
+    }
+
     static Charge charge(JSONObject property, JSONObject unit, JSONObject tenant, YearMonth month) {
         return charge(property, unit, tenant, month, paidByMonth(tenant).getOrDefault(month.toString(), 0L));
     }
@@ -139,7 +155,8 @@ final class Ledger {
         if (month.isBefore(YearMonth.from(start)) || month.isAfter(YearMonth.from(end))) return null;
 
         long rent = rentForMonth(rows(tenant, "rates"), month);
-        LocalDate due = month.atDay(Math.min(tenant.optInt("dueDay", 1), month.lengthOfMonth()));
+        YearMonth dueMonth = CollectionCycle.of(tenant) == CollectionCycle.ADVANCE ? month.minusMonths(1) : month;
+        LocalDate due = dueMonth.atDay(Math.min(tenant.optInt("dueDay", 1), dueMonth.lengthOfMonth()));
         if (due.isBefore(start)) due = start;
         if (due.isAfter(end)) due = end;
         return new Charge(property, unit, tenant, month, due, rent, paid);
@@ -173,7 +190,7 @@ final class Ledger {
 
     static long outstanding(JSONObject tenant, LocalDate today) {
         Map<String, Long> amounts = paidByMonth(tenant);
-        YearMonth last = YearMonth.from(today);
+        YearMonth last = YearMonth.from(today).plusMonths(CollectionCycle.of(tenant) == CollectionCycle.ADVANCE ? 1 : 0);
         long total = 0;
         for (YearMonth month = firstMonth(tenant); !month.isAfter(last); month = month.plusMonths(1)) {
             Charge charge = charge(null, null, tenant, month, amounts.getOrDefault(month.toString(), 0L));
@@ -184,15 +201,25 @@ final class Ledger {
     }
 
     static long advanceReceived(JSONObject tenant, LocalDate today) {
+        YearMonth thisMonth = YearMonth.from(today);
         long total = 0;
         for (JSONObject receipt : rows(tenant, "payments")) {
             for (JSONObject allocation : allocations(receipt)) {
                 YearMonth month = YearMonth.parse(allocation.optString("month"));
-                Charge charge = charge(null, null, tenant, month, 0);
-                if (charge != null && charge.due().isAfter(today)) total += allocation.optLong("amount");
+                if (month.isAfter(thisMonth)) total += allocation.optLong("amount");
             }
         }
         return total;
+    }
+
+    static Charge nextUnpaid(JSONObject property, JSONObject unit, JSONObject tenant, YearMonth through) {
+        Map<String, Long> amounts = paidByMonth(tenant);
+        for (YearMonth month = firstMonth(tenant); !month.isAfter(through); month = month.plusMonths(1)) {
+            Charge charge = charge(property, unit, tenant, month, amounts.getOrDefault(month.toString(), 0L));
+            if (charge == null) break;
+            if (charge.rent() > 0 && charge.balance() > 0) return charge;
+        }
+        return null;
     }
 
     enum PaymentBasis {
@@ -284,7 +311,7 @@ final class Ledger {
         }
         JSONArray allocations = new JSONArray();
         long remaining = amount;
-        YearMonth last = basis == PaymentBasis.DUE ? receivedMonth : YearMonth.of(2100, 12);
+        YearMonth last = basis == PaymentBasis.DUE ? receivedMonth.plusMonths(1) : YearMonth.of(2100, 12);
         for (YearMonth month = first; remaining > 0 && !month.isAfter(last); month = month.plusMonths(1)) {
             String key = month.toString();
             Charge charge = charge(null, null, tenant, month, amounts.getOrDefault(key, 0L));
@@ -372,12 +399,13 @@ final class Ledger {
 
     static List<Charge> charges(JSONObject state, LocalDate through) {
         List<Charge> charges = new ArrayList<>();
-        YearMonth last = YearMonth.from(through);
+        YearMonth baseLast = YearMonth.from(through);
         for (JSONObject property : rows(state, "properties")) {
             for (JSONObject unit : rows(property, "units")) {
                 for (JSONObject tenant : rows(unit, "tenants")) {
                     Map<String, Long> amounts = paidByMonth(tenant);
                     YearMonth month = firstMonth(tenant);
+                    YearMonth last = baseLast.plusMonths(CollectionCycle.of(tenant) == CollectionCycle.ADVANCE ? 1 : 0);
                     String end = tenant.optString("end");
                     YearMonth until = end.isEmpty() ? last : YearMonth.parse(end.substring(0, 7));
                     if (until.isAfter(last)) until = last;

@@ -14,6 +14,7 @@ import org.json.JSONObject;
 
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -305,7 +306,8 @@ final class RentalScreens {
                 + "\nHousehold  " + household(tenant)
                 + "\nMove-in  " + date(tenant.optString("start"))
                 + "\nMove-out  " + (end.isEmpty() ? "Open-ended" : date(end))
-                + "\nRent due  Day " + tenant.optInt("dueDay", 1) + " each month";
+                + "\nRent due  Day " + tenant.optInt("dueDay", 1) + " each month · "
+                + Ledger.CollectionCycle.of(tenant).label;
         if (!tenant.optString("notes").isEmpty()) description += "\n\n" + tenant.optString("notes");
         details.addView(app.ui.text(description, 14, Ui.MUTED, false));
         app.ui.gap(details, 10);
@@ -453,7 +455,6 @@ final class RentalScreens {
         app.heading("Rent history", tenant.optString("name"), "Record payment",
                 () -> app.recordPayment(property, unit, tenant, null, 0));
         long outstanding = Ledger.outstanding(tenant, today);
-        long advanceReceived = Ledger.advanceReceived(tenant, today);
         List<JSONObject> receipts = Ledger.rows(tenant, "payments");
         receipts.sort(Comparator.comparing((JSONObject payment) -> payment.optString("date")).reversed());
         long advanceCredit = 0;
@@ -480,14 +481,90 @@ final class RentalScreens {
             }
         }
         if (latest.isBefore(first)) latest = first;
+        Ledger.Charge currentCharge = Ledger.charge(property, unit, tenant, thisMonth);
+        List<String> advances = new ArrayList<>();
+        byMonth.entrySet().stream()
+                .filter(entry -> entry.getKey().isAfter(thisMonth))
+                .sorted(Map.Entry.comparingByKey())
+                .forEach(entry -> {
+                    long paid = entry.getValue().stream().mapToLong(MonthAllocation::amount).sum();
+                    if (paid > 0) advances.add(monthLabel(entry.getKey().toString()) + " received · " + Ledger.money(paid));
+                });
+
         LinearLayout summary = app.ui.vertical();
         summary.setPadding(app.ui.dp(16), app.ui.dp(14), app.ui.dp(16), app.ui.dp(14));
         app.ui.fill(summary, Ui.SOFT, 17, Ui.GREEN_CARD_LINE);
-        summary.addView(app.ui.text(Ledger.money(outstanding) + " outstanding", 23, Ui.GREEN, true));
-        app.ui.gap(summary, 6);
-        summary.addView(app.ui.text("Advance received · " + Ledger.money(advanceReceived)
-                + (advanceCredit > 0 ? "\n" + Ledger.money(advanceCredit) + " unallocated credit" : ""),
-                13, Ui.MUTED, false));
+        if (currentCharge != null) {
+            summary.addView(app.ui.text(monthLabel(thisMonth.toString()), 13, Ui.MUTED, true));
+            app.ui.gap(summary, 4);
+            String statusText;
+            int statusColor;
+            if (currentCharge.rent() == 0) {
+                statusText = "Rent unrecorded";
+                statusColor = Ui.MUTED;
+            } else if (currentCharge.balance() == 0) {
+                statusText = "Rent received · " + Ledger.money(currentCharge.paid());
+                statusColor = Ui.GREEN;
+            } else if (today.isAfter(currentCharge.due())) {
+                long days = ChronoUnit.DAYS.between(currentCharge.due(), today);
+                statusText = "Outstanding for " + days + (days == 1 ? " day" : " days")
+                        + " · " + Ledger.money(currentCharge.balance());
+                statusColor = Ui.RED;
+            } else if (today.equals(currentCharge.due())) {
+                statusText = "Due today · " + Ledger.money(currentCharge.balance());
+                statusColor = Ui.RED;
+            } else {
+                statusText = "Due " + date(currentCharge.due().toString()) + " · " + Ledger.money(currentCharge.balance());
+                statusColor = Ui.INK;
+            }
+            summary.addView(app.ui.text(statusText, 21, statusColor, true));
+        } else if (first.isAfter(thisMonth)) {
+            summary.addView(app.ui.text(monthLabel(first.toString()), 13, Ui.MUTED, true));
+            app.ui.gap(summary, 4);
+            summary.addView(app.ui.text("Moves in " + date(tenant.optString("start")), 21, Ui.INK, true));
+        } else {
+            summary.addView(app.ui.text("Tenancy ended " + date(end), 13, Ui.MUTED, true));
+            app.ui.gap(summary, 4);
+            summary.addView(app.ui.text(outstanding > 0 ? Ledger.money(outstanding) + " outstanding" : "All rent settled",
+                    21, outstanding > 0 ? Ui.RED : Ui.GREEN, true));
+        }
+
+        if (!advances.isEmpty() || advanceCredit > 0) {
+            app.ui.gap(summary, 10);
+            summary.addView(app.ui.text("Advance received", 12, Ui.MUTED, true));
+            for (String item : advances) {
+                app.ui.gap(summary, 3);
+                summary.addView(app.ui.text(item, 14, Ui.GREEN, true));
+            }
+            if (advanceCredit > 0) {
+                app.ui.gap(summary, 3);
+                summary.addView(app.ui.text(Ledger.money(advanceCredit) + " unallocated credit", 13, Ui.MUTED, false));
+            }
+        }
+
+        Ledger.Charge nextDue = Ledger.nextUnpaid(property, unit, tenant, thisMonth.plusMonths(1));
+        if (nextDue != null && !YearMonth.from(nextDue.due()).isAfter(thisMonth)) {
+            boolean dueOrOverdue = !today.isBefore(nextDue.due());
+            if (currentCharge == null || currentCharge.balance() == 0 || !nextDue.month().equals(thisMonth)) {
+                app.ui.gap(summary, 10);
+                String nextText;
+                if (today.isAfter(nextDue.due())) {
+                    long days = ChronoUnit.DAYS.between(nextDue.due(), today);
+                    nextText = monthLabel(nextDue.month().toString()) + " · Outstanding for " + days
+                            + (days == 1 ? " day" : " days") + " · " + Ledger.money(nextDue.balance());
+                } else if (today.equals(nextDue.due())) {
+                    nextText = monthLabel(nextDue.month().toString()) + " · Due today · "
+                            + Ledger.money(nextDue.balance());
+                } else {
+                    nextText = monthLabel(nextDue.month().toString()) + " · Due " + date(nextDue.due().toString())
+                            + " · " + Ledger.money(nextDue.balance());
+                }
+                summary.addView(app.ui.text(nextText, 14, dueOrOverdue ? Ui.RED : Ui.INK, true));
+            }
+            app.ui.gap(summary, 10);
+            summary.addView(app.ui.button("Collect rent", 0, Color.WHITE, dueOrOverdue ? Ui.RED : Ui.GREEN,
+                    () -> app.recordPayment(property, unit, tenant, nextDue.month(), nextDue.balance())));
+        }
         app.body.addView(summary);
 
         app.section("Rent & payments", "Find month", () -> findMonth(property, unit, tenant));
@@ -625,6 +702,9 @@ final class RentalScreens {
         EditText rent = existing == null ? form.field("Monthly rent (₹)", asking > 0 ? Ledger.amountInput(asking) : "", MONEY) : null;
         Spinner due = form.choices("Rent due day each month", DUE_DAYS,
                 existing == null ? "1" : Integer.toString(existing.optInt("dueDay", 1)));
+        Spinner cycle = form.choices("Rent collection cycle",
+                new String[]{Ledger.CollectionCycle.DUE.label, Ledger.CollectionCycle.ADVANCE.label},
+                existing == null ? Ledger.CollectionCycle.DUE.label : Ledger.CollectionCycle.of(existing).label);
         EditText notes = form.field("Tenancy notes", field(existing, "notes"), NOTES);
         form.showPage("Save tenant", app::cancelTenantEdit, () -> {
             String nameValue = required(name, "the tenant’s name");
@@ -634,17 +714,19 @@ final class RentalScreens {
             LocalDate finish = end.date();
             long paise = rent == null ? 0 : Ledger.paise(value(rent));
             int dueDay = Integer.parseInt(due.getSelectedItem().toString());
+            String cycleValue = Ledger.CollectionCycle.fromLabel(cycle.getSelectedItem().toString()).name();
             String[] id = {field(existing, "id")};
             app.mutate(root -> {
                 JSONObject unit = app.unit(root);
                 Ledger.validateTenancy(unit, id[0], begin, finish);
                 JSONObject tenant = existing == null ? Ledger.create(unit, "tenants")
                         : Ledger.require(unit, "tenants", id[0]);
-                checkEdit(existing, tenant, "name", "phone", "occupation", "household", "start", "end", "dueDay", "notes");
+                checkEdit(existing, tenant, "name", "phone", "occupation", "household", "start", "end", "dueDay", "cycle", "notes");
                 guardDates(tenant, begin, finish);
                 tenant.put("name", nameValue).put("phone", mobile).put("occupation", value(occupation))
                         .put("household", people).put("start", begin.toString())
-                        .put("end", finish == null ? "" : finish.toString()).put("dueDay", dueDay).put("notes", value(notes));
+                        .put("end", finish == null ? "" : finish.toString()).put("dueDay", dueDay)
+                        .put("cycle", cycleValue).put("notes", value(notes));
                 YearMonth first = YearMonth.from(begin);
                 if (existing == null) {
                     Ledger.create(tenant, "rates").put("month", first.toString()).put("amount", paise)
