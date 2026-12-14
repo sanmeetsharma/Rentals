@@ -367,7 +367,7 @@ final class Library {
                         case 3 -> app.confirmDelete("Delete attachment?", "This removes the file from your vault.",
                                 state -> location.delete(state, blob));
                     }
-                }).setNegativeButton("Close", null));
+                }).setPositiveButton("Preview", (d, w) -> preview(doc)).setNegativeButton("Close", null));
     }
 
     private void rename(JSONObject doc, AttachmentTarget target) {

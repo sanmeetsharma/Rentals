@@ -384,8 +384,30 @@ final class RentalScreens {
         int count = Ledger.rows(tenant, "documents").size();
         String id = tenant.optString("id");
         Runnable open = () -> app.library().tenantIds(id);
-        app.card(R.drawable.ic_id, "Tenant ID", count == 0 ? "" : count == 1 ? "1 file" : count + " files",
-                "", open, count == 0 ? "Attach" : "View", open);
+        LinearLayout card = app.ui.vertical();
+        card.setPadding(app.ui.dp(14), app.ui.dp(13), app.ui.dp(14), app.ui.dp(13));
+        app.ui.fill(card, Ui.CARD, 15, Ui.LINE);
+        LinearLayout header = app.ui.horizontal();
+        app.ui.click(header, Color.TRANSPARENT, 15, Color.TRANSPARENT, open);
+        var badge = app.ui.iconBadge(R.drawable.ic_id, Ui.GREEN, Ui.SOFT);
+        LinearLayout.LayoutParams badgeParams = (LinearLayout.LayoutParams) badge.getLayoutParams();
+        badgeParams.setMarginEnd(app.ui.dp(11));
+        header.addView(badge, badgeParams);
+        LinearLayout copy = app.ui.vertical();
+        copy.addView(app.ui.text("Tenant ID", 16, Ui.INK, true));
+        if (count > 0) {
+            app.ui.gap(copy, 4);
+            copy.addView(app.ui.text(count == 1 ? "1 file" : count + " files", 13, Ui.MUTED, false));
+        }
+        app.ui.weight(header, copy);
+        card.addView(header);
+        app.ui.gap(card, 11);
+        var viewButton = app.ui.button(count == 0 ? "Attach" : "View", false, open);
+        viewButton.setMinHeight(app.ui.dp(50));
+        viewButton.setTextSize(15);
+        card.addView(viewButton, new LinearLayout.LayoutParams(-1, -2));
+        app.body.addView(card);
+        app.ui.gap(app.body, 8);
     }
 
     private void entries(JSONObject property, JSONObject unit, JSONObject tenant, boolean tenantPage) {
@@ -643,15 +665,6 @@ final class RentalScreens {
             app.historyCard(Ui.GREEN_CARD_LINE, Ui.GREEN, leftTitle, leftSubtitle, monthLabel(month.toString()),
                     () -> app.showCharge(charge), null, Ui.SOFT, actions);
         }
-
-        app.section("Rent changes", "Adjust rent", () -> changeRent(tenant, null));
-        List<JSONObject> rates = Ledger.rows(tenant, "rates");
-        rates.sort(Comparator.comparing((JSONObject rate) -> rate.optString("month")).reversed());
-        for (JSONObject rate : rates) {
-            app.card(Ledger.money(rate.optLong("amount")) + " per month", "From " + monthLabel(rate.optString("month"))
-                    + (rate.optString("recorded").isEmpty() ? "" : " · Recorded " + date(rate.optString("recorded"))),
-                    "", null, "Edit", () -> changeRent(tenant, rate));
-        }
     }
 
     private void chooseReceiptForMonth(JSONObject property, JSONObject unit, JSONObject tenant,
@@ -799,6 +812,9 @@ final class RentalScreens {
         JSONObject startingRate = rate == null ? Ledger.rentRate(tenant, effective) : rate;
         EditText amount = form.field("Monthly rent (₹)", startingRate == null
                 ? "" : Ledger.amountInput(startingRate.optLong("amount")), MONEY);
+        if (rate == null && !Ledger.rows(tenant, "rates").isEmpty()) {
+            form.button("Edit past rent changes", () -> chooseRateToEdit(tenant));
+        }
         String tenantId = tenant.optString("id");
         Runnable delete = rate == null ? null : () -> app.confirmDelete("Delete rent change?",
                 "Affected months will use the previous rate, or show rent as unrecorded if there is no previous rate.", root -> {
@@ -816,6 +832,18 @@ final class RentalScreens {
                 Ledger.changeRate(current, stored, month.month(), paise, Ledger.today());
             });
         }, delete);
+    }
+
+    private void chooseRateToEdit(JSONObject tenant) {
+        List<JSONObject> rates = Ledger.rows(tenant, "rates");
+        rates.sort(Comparator.comparing((JSONObject item) -> item.optString("month")).reversed());
+        if (rates.isEmpty()) return;
+        String[] labels = rates.stream()
+                .map(item -> Ledger.money(item.optLong("amount")) + " · From " + monthLabel(item.optString("month")))
+                .toArray(String[]::new);
+        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Rent changes")
+                .setItems(labels, (d, which) -> changeRent(tenant, rates.get(which)))
+                .setNegativeButton("Close", null));
     }
 
     private void findMonth(JSONObject property, JSONObject unit, JSONObject tenant) {
