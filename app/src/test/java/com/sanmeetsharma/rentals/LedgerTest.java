@@ -242,4 +242,31 @@ public class LedgerTest {
         assertEquals("2027-02", Ledger.allocations(febReceipt).get(0).getString("month"));
         assertEquals(0, Ledger.outstanding(tenant, jan26));
     }
+
+    @Test public void quickMarkCurrentMonthReceivedBeforeAndOnDueDateMarksBalanceZero() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-12-01").put("dueDay", 23).put("cycle", "DUE");
+        Ledger.create(tenant, "rates").put("month", "2026-12").put("amount", 450_000);
+        LocalDate dec15 = LocalDate.of(2026, 12, 15);
+        Ledger.Charge beforeDue = Ledger.charge(null, null, tenant, YearMonth.of(2026, 12));
+        assertNotNull(beforeDue);
+        assertEquals(450_000, beforeDue.balance());
+        assertEquals(true, beforeDue.due().isAfter(dec15));
+        Ledger.PaymentBasis basis = beforeDue.due().isAfter(dec15)
+                ? Ledger.PaymentBasis.ADVANCE : Ledger.PaymentBasis.DUE;
+        Ledger.recordPayment(tenant, dec15, beforeDue.month(), beforeDue.balance(), "", dec15, basis);
+        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2026, 12)).balance());
+        assertEquals(0, Ledger.outstanding(tenant, dec15));
+
+        Ledger.create(tenant, "rates").put("month", "2027-01").put("amount", 450_000);
+        LocalDate jan23 = LocalDate.of(2027, 1, 23);
+        Ledger.Charge onDue = Ledger.charge(null, null, tenant, YearMonth.of(2027, 1));
+        assertNotNull(onDue);
+        assertEquals(450_000, onDue.balance());
+        assertEquals(false, onDue.due().isAfter(jan23));
+        Ledger.PaymentBasis dueBasis = onDue.due().isAfter(jan23)
+                ? Ledger.PaymentBasis.ADVANCE : Ledger.PaymentBasis.DUE;
+        Ledger.recordPayment(tenant, jan23, onDue.month(), onDue.balance(), "", jan23, dueBasis);
+        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2027, 1)).balance());
+        assertEquals(0, Ledger.outstanding(tenant, jan23));
+    }
 }

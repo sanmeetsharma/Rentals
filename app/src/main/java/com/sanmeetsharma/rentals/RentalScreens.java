@@ -607,6 +607,13 @@ final class RentalScreens {
                 statusColor = Ui.INK;
             }
             summary.addView(app.ui.text(statusText, 21, statusColor, true));
+            if (currentCharge.rent() > 0 && currentCharge.balance() > 0) {
+                boolean currentDueOrOverdue = !today.isBefore(currentCharge.due());
+                app.ui.gap(summary, 10);
+                summary.addView(app.ui.button("Mark rent received", 0, Color.WHITE,
+                        currentDueOrOverdue ? Ui.RED : Ui.GREEN,
+                        () -> confirmMarkRentReceived(property, unit, tenant, currentCharge, today)));
+            }
         } else if (first.isAfter(thisMonth)) {
             summary.addView(app.ui.text(monthLabel(first.toString()), 13, Ui.MUTED, true));
             app.ui.gap(summary, 4);
@@ -632,7 +639,12 @@ final class RentalScreens {
         }
 
         Ledger.Charge nextDue = Ledger.nextUnpaid(property, unit, tenant, thisMonth.plusMonths(1));
-        if (nextDue != null && !YearMonth.from(nextDue.due()).isAfter(thisMonth)) {
+        boolean currentCoveredByQuickMark = currentCharge != null
+                && currentCharge.rent() > 0
+                && currentCharge.balance() > 0
+                && nextDue != null
+                && nextDue.month().equals(thisMonth);
+        if (nextDue != null && !YearMonth.from(nextDue.due()).isAfter(thisMonth) && !currentCoveredByQuickMark) {
             boolean dueOrOverdue = !today.isBefore(nextDue.due());
             if (currentCharge == null || currentCharge.balance() == 0 || !nextDue.month().equals(thisMonth)) {
                 app.ui.gap(summary, 10);
@@ -951,6 +963,47 @@ final class RentalScreens {
         String start = date(tenant.optString("start"));
         String end = date(tenant.optString("end"));
         return end.isEmpty() ? "From " + start : start + " to " + end;
+    }
+
+    private void confirmMarkRentReceived(JSONObject property, JSONObject unit, JSONObject tenant,
+                                         Ledger.Charge charge, LocalDate today) {
+        long amount = charge.balance();
+        String monthName = monthLabel(charge.month().toString());
+        String todayText = date(today.toString());
+        String propertyId = property.optString("id");
+        String unitId = unit.optString("id");
+        String tenantId = tenant.optString("id");
+        app.showPrivateDialog(new AlertDialog.Builder(app)
+                .setTitle(monthName + " rent")
+                .setMessage("Mark " + Ledger.money(amount) + " rent for " + monthName
+                        + " as received today (" + todayText + ")?")
+                .setPositiveButton("Yes", (d, w) -> app.showPrivateDialog(new AlertDialog.Builder(app)
+                        .setTitle("Confirm rent received")
+                        .setMessage("Are you sure you want to record " + Ledger.money(amount)
+                                + " received for " + monthName + " on " + todayText + "?")
+                        .setPositiveButton("Confirm", (d2, w2) -> {
+                            try {
+                                app.mutate(root -> {
+                                    JSONObject p = Ledger.require(root, "properties", propertyId);
+                                    JSONObject u = Ledger.require(p, "units", unitId);
+                                    JSONObject t = Ledger.require(u, "tenants", tenantId);
+                                    Ledger.Charge fresh = Ledger.charge(p, u, t, charge.month());
+                                    if (fresh == null || fresh.rent() <= 0 || fresh.balance() <= 0) {
+                                        throw new IllegalArgumentException(monthName + " has no unpaid rent");
+                                    }
+                                    Ledger.PaymentBasis basis = fresh.due().isAfter(today)
+                                            ? Ledger.PaymentBasis.ADVANCE
+                                            : Ledger.PaymentBasis.DUE;
+                                    Ledger.recordPayment(t, today, charge.month(), fresh.balance(), "", today, basis);
+                                });
+                            } catch (Exception e) {
+                                app.notice(e.getMessage() == null ? "Could not record rent" : e.getMessage());
+                            }
+                        })
+                        .setNegativeButton("Cancel", null)))
+                .setNeutralButton("Custom payment", (d, w) ->
+                        app.recordPayment(property, unit, tenant, charge.month(), amount))
+                .setNegativeButton("Cancel", null));
     }
 
     private static String field(JSONObject value, String name) { return value == null ? "" : value.optString(name); }
