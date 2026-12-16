@@ -33,8 +33,8 @@ if (-not $token) { throw 'Git Credential Manager has no GitHub credential.' }
 $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
 $api = 'https://api.github.com/repos/sanmeetsharma/Rentals'
 $repository = Invoke-RestMethod -Uri $api -Headers $headers
-if (-not $repository.private -or -not $repository.permissions.push) {
-    throw 'The target must be a private writable repository.'
+if (-not $repository.permissions.push) {
+    throw 'The target must be a writable repository.'
 }
 $existing = Invoke-RestMethod -Uri "$api/releases/tags/$tag" -Headers $headers -SkipHttpErrorCheck -StatusCodeVariable status
 if ($status -ne 404) {

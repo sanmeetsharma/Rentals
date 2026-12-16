@@ -152,17 +152,17 @@ public final class MainActivity extends SecureActivity {
 
     private void unavailable() {
         frame();
-        heading("Vault unavailable", "");
-        empty("Could not open the encrypted vault", "If the device key is unavailable, select a Rentals backup to restore your records.");
+        heading("Storage unavailable", "");
+        empty("Could not open saved records", "If the local storage is unavailable, select a Rentals backup to restore your records.");
         body.addView(ui.button("Try again", true, () -> {
             try {
                 vault = Vault.open(this);
                 refresh();
             } catch (Exception error) {
-                notice("The vault could not be opened.");
+                notice("Saved records could not be opened.");
             }
         }));
-        body.addView(ui.button("Restore encrypted backup", false, library::restorePicker));
+        body.addView(ui.button("Restore backup", false, library::restorePicker));
     }
 
     void refresh() {
@@ -507,6 +507,17 @@ public final class MainActivity extends SecureActivity {
         stats.addView(divider, new LinearLayout.LayoutParams(ui.dp(10), 1));
         ui.weight(stats, metric("Monthly rent", Ledger.money(monthly)));
         body.addView(stats);
+        if (state.optString(GoogleAccount.FIELD).isEmpty()) {
+            ui.gap(body, 13);
+            card("Sign in with Google",
+                    properties.isEmpty() ? "Restore your records and sync seamlessly across devices."
+                            : "Sync properties, rent, bills and files seamlessly across devices.",
+                    "›", () -> googleAccount.requireAccount(null));
+        } else if (driveSync.hasConflict()) {
+            ui.gap(body, 13);
+            card("Sync needs attention", "Conflicting offline edits found. Tap to resolve in Settings.",
+                    "›", () -> selectTab(3));
+        }
         section("Properties", "View all", () -> selectTab(1));
         if (properties.isEmpty()) {
             empty("Add your first property", "Create a property to organise its rooms and shops.");
@@ -876,7 +887,7 @@ public final class MainActivity extends SecureActivity {
                         if (!completed.isEmpty()) notice(completed);
                         refresh();
                         driveSync.changed();
-                    } else notice("Could not complete the operation. Check the file, passphrase, and connection.");
+                    } else notice("Could not complete the operation. Check the file and connection.");
                 });
             });
         });

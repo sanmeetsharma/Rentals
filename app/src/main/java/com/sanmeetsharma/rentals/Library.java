@@ -76,11 +76,10 @@ final class Library {
 
     void settings() {
         app.heading("Settings", "");
-        app.googleAccount().settings();
         app.driveSync().settings();
-        app.section("Encrypted backups", "", null);
-        app.card("Export encrypted backup", "Choose Google Drive or another location", "›", this::backupPicker);
-        app.card("Restore encrypted backup", "Open a Rentals backup with its passphrase", "›", this::restorePicker);
+        app.section("Backups", "", null);
+        app.card("Export backup", "Choose Google Drive or another location", "›", this::backupPicker);
+        app.card("Restore backup", "Open a saved Rentals backup", "›", this::restorePicker);
         app.section("Rent reminders", "", null);
         boolean enabled = app.state.optBoolean("reminders");
         boolean notifications = Build.VERSION.SDK_INT < 33
@@ -91,8 +90,6 @@ final class Library {
 
         app.section("App updates", "", null);
         app.card("Check for update", "Installed version " + BuildConfig.VERSION_NAME, "›", this::checkUpdate);
-        app.card("GitHub release access", app.state.optString("githubToken").isEmpty() ? "Read-only token required" : "Token saved in vault",
-                "›", this::githubToken);
     }
 
     private void reminders(boolean enabled) {
@@ -115,27 +112,7 @@ final class Library {
         }
     }
 
-    private void githubToken() {
-        MainActivity.Form form = app.new Form("GitHub release access");
-        form.note("Select only sanmeetsharma/Rentals and grant read-only Contents access. Clear the field to remove a saved token.");
-        form.button("Create token on GitHub", () -> app.launch(new Intent(Intent.ACTION_VIEW,
-                Uri.parse("https://github.com/settings/personal-access-tokens/new"))));
-        EditText token = form.field("GitHub token", "", SECRET);
-        form.show("Save token", () -> {
-            String access = value(token);
-            if (!access.isEmpty() && (!access.startsWith("github_pat_") || access.length() > 255)) {
-                throw new IllegalArgumentException("Enter a fine-grained GitHub token.");
-            }
-            app.mutate(state -> state.put("githubToken", access));
-        });
-    }
-
     private void checkUpdate() {
-        String token = app.state.optString("githubToken");
-        if (token.isEmpty()) {
-            githubToken();
-            return;
-        }
         if (app.busy) {
             app.notice("Please wait for the current operation.");
             return;
@@ -144,29 +121,30 @@ final class Library {
         app.notice("Checking GitHub for an update.");
         IO.submit(() -> {
             try {
-                Updates.Release release = Updates.latest(token);
+                Updates.Release release = Updates.latest();
                 if (release.version().equals("v" + BuildConfig.VERSION_NAME) || release.version().equals(BuildConfig.VERSION_NAME)) {
                     finishUpdate(() -> app.notice("Rentals is up to date."));
                 } else {
                     finishUpdate(() -> app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Update available")
                             .setMessage("Download and verify Rentals " + release.version() + "?")
                             .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Download", (d, w) -> downloadUpdate(release, token))));
+                            .setPositiveButton("Download", (d, w) -> downloadUpdate(release))));
                 }
             } catch (Exception error) {
-                finishUpdate(() -> app.notice(error instanceof java.io.IOException
-                        ? "Could not check GitHub. Verify your token, connection, and release access." : "Could not read the release."));
+                finishUpdate(() -> app.notice(error instanceof java.io.IOException && error.getMessage() != null
+                        ? error.getMessage()
+                        : "Could not read the release."));
             }
         });
     }
 
-    private void downloadUpdate(Updates.Release release, String token) {
+    private void downloadUpdate(Updates.Release release) {
         if (app.busy) return;
         app.busy = true;
         app.notice("Downloading and verifying the update.");
         IO.submit(() -> {
             try {
-                File apk = Updates.download(app, release, token);
+                File apk = Updates.download(app, release);
                 finishUpdate(() -> {
                     install = apk;
                     if (app.getPackageManager().canRequestPackageInstalls()) offerInstall();
@@ -269,46 +247,68 @@ final class Library {
         if (result != Activity.RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         if (request == ATTACH && destination != null) attach(uri, destination, replacingBlob);
-        if (request == BACKUP || request == RESTORE) passphrase(uri, request == RESTORE);
+        if (request == BACKUP) exportBackup(uri);
+        if (request == RESTORE) openRestore(uri);
     }
 
-    private void passphrase(Uri uri, boolean restore) {
-        MainActivity.Form form = app.new Form(restore ? "Restore vault" : "Encrypt backup");
-        form.note(restore ? "Restoring replaces the records on this device after the backup is verified."
-                : "Use at least 12 characters. Keep the passphrase so you can restore this backup on another device.");
+    private void exportBackup(Uri uri) {
+        if (app.busy) {
+            app.notice("Please wait for the current operation.");
+            return;
+        }
+        app.background("Backup saved.", () -> {
+            try (OutputStream output = app.getContentResolver().openOutputStream(uri, "wt")) {
+                if (output == null) throw new java.io.IOException();
+                app.vault.backup(output);
+            }
+        });
+    }
+
+    private void openRestore(Uri uri) {
+        if (app.busy) {
+            app.notice("Please wait for the current operation.");
+            return;
+        }
+        boolean legacy;
+        try (InputStream input = app.getContentResolver().openInputStream(uri)) {
+            if (input == null) throw new java.io.IOException();
+            legacy = Vault.isLegacyEncryptedBackup(input);
+        } catch (Exception error) {
+            app.notice("Could not open the selected backup.");
+            return;
+        }
+        if (legacy) legacyPassphrase(uri);
+        else runRestore(uri, null);
+    }
+
+    private void legacyPassphrase(Uri uri) {
+        MainActivity.Form form = app.new Form("Restore encrypted backup");
+        form.note("This older backup is encrypted. Enter its passphrase to restore your records.");
         EditText passphrase = form.field("Backup passphrase", "", SECRET);
-        EditText confirm = restore ? null : form.field("Confirm passphrase", "", SECRET);
-        form.show(restore ? "Restore" : "Encrypt and save", () -> {
+        form.show("Restore", () -> {
             if (app.busy) throw new IllegalArgumentException("Please wait for the current operation.");
             String phrase = passphrase.getText().toString();
-            if (phrase.length() < 12) throw new IllegalArgumentException("Use a passphrase of at least 12 characters.");
-            if (!restore && !phrase.contentEquals(confirm.getText())) throw new IllegalArgumentException("The passphrases differ.");
+            if (phrase.isEmpty()) throw new IllegalArgumentException("Enter the backup passphrase.");
             char[] password = phrase.toCharArray();
             passphrase.getText().clear();
-            if (confirm != null) confirm.getText().clear();
-            app.background(restore ? "Vault restored." : "Encrypted backup saved.", () -> {
-                try {
-                    if (restore) {
-                        try (InputStream input = app.getContentResolver().openInputStream(uri)) {
-                            if (input == null) throw new java.io.IOException();
-                            app.vault = Vault.restoreOnDevice(app, input, password);
-                        }
-                        app.runOnUiThread(() -> app.afterUnlock(() -> app.selectTab(0)));
-                    } else {
-                        try (OutputStream output = app.getContentResolver().openOutputStream(uri, "wt")) {
-                            if (output == null) throw new java.io.IOException();
-                            app.vault.backup(output, password);
-                        }
-                    }
-                } finally {
-                    Arrays.fill(password, '\0');
-                }
-            });
+            runRestore(uri, password);
+        });
+    }
+
+    private void runRestore(Uri uri, char[] password) {
+        app.background("Backup restored.", () -> {
+            try (InputStream input = app.getContentResolver().openInputStream(uri)) {
+                if (input == null) throw new java.io.IOException();
+                app.vault = Vault.restoreOnDevice(app, input, password);
+            } finally {
+                if (password != null) Arrays.fill(password, '\0');
+            }
+            app.runOnUiThread(() -> app.afterUnlock(() -> app.selectTab(0)));
         });
     }
 
     private void attach(Uri uri, AttachmentTarget target, String replacement) {
-        app.background(replacement.isEmpty() ? "File attached to the encrypted vault." : "Attachment replaced.", () -> {
+        app.background(replacement.isEmpty() ? "File attached." : "Attachment replaced.", () -> {
             try (InputStream source = app.getContentResolver().openInputStream(uri)) {
                 if (source == null) throw new java.io.IOException();
                 BufferedInputStream input = new BufferedInputStream(source);
@@ -364,7 +364,7 @@ final class Library {
                         case 0 -> preview(doc);
                         case 1 -> rename(doc, location);
                         case 2 -> attachmentPicker(location, blob);
-                        case 3 -> app.confirmDelete("Delete attachment?", "This removes the file from your vault.",
+                        case 3 -> app.confirmDelete("Delete attachment?", "This removes the file from Rentals.",
                                 state -> location.delete(state, blob));
                     }
                 }).setPositiveButton("Preview", (d, w) -> preview(doc)).setNegativeButton("Close", null));
@@ -492,7 +492,7 @@ final class Library {
     }
 
     private void pdfPreview(String title, byte[] bytes) {
-        HandlerThread thread = new HandlerThread("Encrypted PDF preview");
+        HandlerThread thread = new HandlerThread("PDF preview");
         thread.start();
         PdfRenderer renderer = null;
         ParcelFileDescriptor descriptor = null;

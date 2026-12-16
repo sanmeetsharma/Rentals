@@ -14,21 +14,21 @@ import java.util.UUID;
 
 import javax.net.ssl.HttpsURLConnection;
 
-final class DriveSyncStore {
-    record Entry(String fileId, String id, String kind, String salt, List<String> parents, String created) {}
+final class DriveSyncStore implements DriveSync.Store {
+    record Entry(String fileId, String id, String kind, String vaultId, List<String> parents, String created) {}
 
     static final class AccessExpired extends IOException {}
 
     private static final String API = "https://www.googleapis.com/drive/v3/files";
     private static final String UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
     private static final String FIELDS = "id,name,appProperties,createdTime";
-    private static final String MARKER = "sync-v1";
+    private static final String MARKER = "sync-v2";
     private static final int MULTIPART_LIMIT = 5 * 1024 * 1024;
     private final String token;
 
     DriveSyncStore(String token) { this.token = token; }
 
-    List<Entry> entries() throws Exception {
+    @Override public List<Entry> entries() throws Exception {
         List<Entry> entries = new ArrayList<>();
         String page = "";
         do {
@@ -43,30 +43,32 @@ final class DriveSyncStore {
         return entries;
     }
 
-    byte[] download(Entry entry, int limit) throws Exception {
+    @Override public byte[] download(Entry entry, int limit) throws Exception {
         return get(API + "/" + encode(entry.fileId) + "?alt=media", limit);
     }
 
-    Entry upload(String id, String kind, String salt, List<String> parents, byte[] encrypted) throws Exception {
-        JSONObject properties = new JSONObject().put("rentals", MARKER).put("kind", kind).put("salt", salt);
+    @Override public Entry upload(String id, String kind, String vaultId, List<String> parents, byte[] payload)
+            throws Exception {
+        String mime = DriveSync.REVISION.equals(kind) ? "application/json" : "application/octet-stream";
+        JSONObject properties = new JSONObject().put("rentals", MARKER).put("kind", kind).put("vault", vaultId);
         if (!parents.isEmpty()) properties.put("parent", parents.get(0));
         if (parents.size() > 1) properties.put("mergeParent", parents.get(1));
         JSONObject metadata = new JSONObject().put("name", id).put("parents", new JSONArray().put("appDataFolder"))
-                .put("mimeType", "application/octet-stream").put("appProperties", properties);
-        if (encrypted.length > MULTIPART_LIMIT) return uploadLarge(metadata, encrypted);
+                .put("mimeType", mime).put("appProperties", properties);
+        if (payload.length > MULTIPART_LIMIT) return uploadLarge(metadata, payload, mime);
         String boundary = UUID.randomUUID().toString();
         byte[] prefix = ("--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
-                + metadata + "\r\n--" + boundary + "\r\nContent-Type: application/octet-stream\r\n\r\n")
+                + metadata + "\r\n--" + boundary + "\r\nContent-Type: " + mime + "\r\n\r\n")
                 .getBytes(StandardCharsets.UTF_8);
         byte[] suffix = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII);
         HttpsURLConnection connection = connect("POST", UPLOAD + "?uploadType=multipart&fields=" + encode(FIELDS));
         connection.setDoOutput(true);
         connection.setRequestProperty("Content-Type", "multipart/related; boundary=" + boundary);
-        connection.setFixedLengthStreamingMode(prefix.length + encrypted.length + suffix.length);
+        connection.setFixedLengthStreamingMode(prefix.length + payload.length + suffix.length);
         try {
             try (var output = connection.getOutputStream()) {
                 output.write(prefix);
-                output.write(encrypted);
+                output.write(payload);
                 output.write(suffix);
             }
             return parse(new JSONObject(new String(read(connection, 16 * 1024), StandardCharsets.UTF_8)));
@@ -75,15 +77,15 @@ final class DriveSyncStore {
         }
     }
 
-    private Entry uploadLarge(JSONObject metadata, byte[] encrypted) throws Exception {
+    private Entry uploadLarge(JSONObject metadata, byte[] payload, String mime) throws Exception {
         HttpsURLConnection begin = connect("POST", UPLOAD + "?uploadType=resumable&fields=" + encode(FIELDS));
         String session;
         try {
             byte[] json = metadata.toString().getBytes(StandardCharsets.UTF_8);
             begin.setDoOutput(true);
             begin.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-            begin.setRequestProperty("X-Upload-Content-Type", "application/octet-stream");
-            begin.setRequestProperty("X-Upload-Content-Length", Integer.toString(encrypted.length));
+            begin.setRequestProperty("X-Upload-Content-Type", mime);
+            begin.setRequestProperty("X-Upload-Content-Length", Integer.toString(payload.length));
             begin.setFixedLengthStreamingMode(json.length);
             try (var output = begin.getOutputStream()) { output.write(json); }
             checkStatus(begin);
@@ -100,10 +102,10 @@ final class DriveSyncStore {
         HttpsURLConnection upload = connect("PUT", session);
         upload.setDoOutput(true);
         upload.setReadTimeout(60_000);
-        upload.setRequestProperty("Content-Type", "application/octet-stream");
-        upload.setFixedLengthStreamingMode(encrypted.length);
+        upload.setRequestProperty("Content-Type", mime);
+        upload.setFixedLengthStreamingMode(payload.length);
         try {
-            try (var output = upload.getOutputStream()) { output.write(encrypted); }
+            try (var output = upload.getOutputStream()) { output.write(payload); }
             return parse(new JSONObject(new String(read(upload, 16 * 1024), StandardCharsets.UTF_8)));
         } finally {
             upload.disconnect();
@@ -148,7 +150,7 @@ final class DriveSyncStore {
         List<String> parents = new ArrayList<>();
         if (props.has("parent")) parents.add(props.getString("parent"));
         if (props.has("mergeParent")) parents.add(props.getString("mergeParent"));
-        return new Entry(file.getString("id"), file.getString("name"), props.getString("kind"), props.getString("salt"),
+        return new Entry(file.getString("id"), file.getString("name"), props.getString("kind"), props.getString("vault"),
                 List.copyOf(parents), file.getString("createdTime"));
     }
 

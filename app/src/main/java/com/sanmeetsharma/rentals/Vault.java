@@ -11,7 +11,6 @@ import org.json.JSONObject;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
-import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
@@ -28,21 +27,20 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.PBEKeySpec;
 import javax.crypto.spec.SecretKeySpec;
 
-final class Vault {
+final class Vault implements DriveSync.LocalVault {
     static final int MAX_FILE = 15 * 1024 * 1024;
     static final int MAX_STATE = 8 * 1024 * 1024;
     private static final long MAX_ARCHIVE = 512L * 1024 * 1024;
-    private static final String STATE = "records.bin";
-    private static final String KEY = "key.bin";
+    private static final String PLAIN_STATE = "records.json";
+    private static final String LEGACY_STATE = "records.bin";
+    private static final String LEGACY_KEY = "key.bin";
     private static final String ALIAS = "Rentals device wrapping key v1";
     private static final byte[] MAGIC = "RENTALS1".getBytes(StandardCharsets.US_ASCII);
-    private static final SecureRandom RANDOM = new SecureRandom();
     private static Vault instance;
 
     private final File root;
     private final AtomicFile active;
     private File folder;
-    private SecretKey dataKey;
 
     interface Change { void apply(JSONObject state) throws Exception; }
     interface AttachmentChange { void apply(JSONObject state, JSONObject attachment) throws Exception; }
@@ -60,6 +58,17 @@ final class Vault {
         return target;
     }
 
+    static boolean isLegacyEncryptedBackup(InputStream source) throws IOException {
+        byte[] header = new byte[MAGIC.length];
+        int total = 0;
+        while (total < header.length) {
+            int count = source.read(header, total, header.length - total);
+            if (count < 0) return false;
+            total += count;
+        }
+        return Arrays.equals(MAGIC, header);
+    }
+
     private Vault(Context context, boolean forRestore) throws Exception {
         root = new File(context.getNoBackupFilesDir(), "vault");
         if (!root.isDirectory() && !root.mkdirs()) throw new IOException("Could not open storage.");
@@ -69,17 +78,41 @@ final class Vault {
             current = new String(active.readFully(), StandardCharsets.US_ASCII);
         } catch (FileNotFoundException missing) {
             File created = newFolder();
-            SecretKey key = new SecretKeySpec(random(32), "AES");
-            writeKey(created, key);
-            write(new File(created, STATE), encrypt(key, STATE, initial().toString().getBytes(StandardCharsets.UTF_8)));
-            select(created, key);
+            write(new File(created, PLAIN_STATE), initial().toString().getBytes(StandardCharsets.UTF_8));
+            select(created);
             return;
         }
-        if (!validId(current)) throw new IOException("Invalid vault.");
+        if (!validId(current)) throw new IOException("Invalid storage.");
         folder = new File(root, current);
         if (forRestore) return;
-        byte[] wrapped = new AtomicFile(new File(folder, KEY)).readFully();
-        dataKey = new SecretKeySpec(decrypt(deviceKey(), KEY, wrapped), "AES");
+        migrateLegacyIfNeeded();
+    }
+
+    private void migrateLegacyIfNeeded() throws Exception {
+        File plainFile = new File(folder, PLAIN_STATE);
+        if (plainFile.isFile()) return;
+        File legacyState = new File(folder, LEGACY_STATE);
+        File legacyKeyFile = new File(folder, LEGACY_KEY);
+        if (!legacyState.isFile() || !legacyKeyFile.isFile()) {
+            throw new IOException("Saved records are missing.");
+        }
+        byte[] wrapped = new AtomicFile(legacyKeyFile).readFully();
+        SecretKey dataKey = new SecretKeySpec(decrypt(deviceKey(), LEGACY_KEY, wrapped), "AES");
+        JSONObject state = parseState(decrypt(dataKey, LEGACY_STATE, readFile(legacyState, MAX_STATE + 28)));
+        state.remove("githubToken");
+        Set<String> legacyFiles = new HashSet<>();
+        for (String id : attachmentIds(state)) {
+            String legacyBlob = legacyBlobName(id);
+            File legacyFile = new File(folder, legacyBlob);
+            if (!legacyFile.isFile()) throw new IOException("Encrypted attachment is missing.");
+            byte[] plain = decrypt(dataKey, legacyBlob, readFile(legacyFile, MAX_FILE + 28));
+            write(new File(folder, blobName(id)), plain);
+            legacyFiles.add(legacyBlob);
+        }
+        writeState(state);
+        new AtomicFile(legacyState).delete();
+        new AtomicFile(legacyKeyFile).delete();
+        for (String legacyBlob : legacyFiles) new AtomicFile(new File(folder, legacyBlob)).delete();
     }
 
     private static JSONObject initial() throws Exception {
@@ -88,47 +121,45 @@ final class Vault {
     }
 
     synchronized JSONObject read() throws Exception {
-        return readState(folder, dataKey);
+        return readState(folder);
     }
 
-    synchronized SyncView syncView() throws Exception {
+    @Override public synchronized SyncView syncView() throws Exception {
         JSONObject state = read();
         JSONObject records = SyncMerge.records(state);
         return new SyncView(folder.getName(), state, records, SyncMerge.fingerprint(records), connection(state));
     }
 
-    synchronized void rememberSync(SyncView expected, JSONObject config) throws Exception {
+    @Override public synchronized void rememberSync(SyncView expected, JSONObject config) throws Exception {
         JSONObject current = checkSyncView(expected);
         current.put("driveSync", config);
         writeState(current);
     }
 
-    synchronized boolean hasSyncAttachment(SyncView expected, String id) throws Exception {
+    @Override public synchronized boolean hasSyncAttachment(SyncView expected, String id) throws Exception {
         checkSyncView(expected);
         if (!validId(id)) throw new IOException("Invalid attachment ID.");
         return new File(folder, blobName(id)).isFile();
     }
 
-    synchronized byte[] syncAttachment(SyncView expected, String id) throws Exception {
+    @Override public synchronized byte[] syncAttachment(SyncView expected, String id) throws Exception {
         checkSyncView(expected);
         return attachment(id);
     }
 
-    synchronized void stageSyncAttachment(SyncView expected, String id, byte[] data) throws Exception {
+    @Override public synchronized void stageSyncAttachment(SyncView expected, String id, byte[] data) throws Exception {
         if (hasSyncAttachment(expected, id)) return;
         if (data.length == 0 || data.length > MAX_FILE) throw new IOException("Invalid synced attachment.");
-        String path = blobName(id);
-        write(new File(folder, path), encrypt(dataKey, path, data));
+        write(new File(folder, blobName(id)), data);
     }
 
-    synchronized void applySync(SyncView expected, JSONObject remote, JSONObject config) throws Exception {
+    @Override public synchronized void applySync(SyncView expected, JSONObject remote, JSONObject config) throws Exception {
         JSONObject current = checkSyncView(expected);
         if (!expected.fingerprint.equals(SyncMerge.fingerprint(SyncMerge.records(current)))) {
             throw new DriveSync.Changed();
         }
         JSONObject replacement = SyncMerge.records(remote);
         replacement.put("reminders", current.optBoolean("reminders"));
-        if (current.has("githubToken")) replacement.put("githubToken", current.getString("githubToken"));
         if (current.has(GoogleAccount.FIELD)) replacement.put(GoogleAccount.FIELD, current.getString(GoogleAccount.FIELD));
         replacement.put("driveSync", config);
         for (JSONObject property : Ledger.rows(replacement, "properties")) {
@@ -165,7 +196,7 @@ final class Vault {
 
     static Set<String> attachmentIds(JSONObject state) {
         Set<String> ids = new HashSet<>();
-        for (String path : attachments(state)) ids.add(path.substring(4, path.length() - 4));
+        collectIds(state, ids);
         return ids;
     }
 
@@ -181,7 +212,7 @@ final class Vault {
         File asset = new File(folder, path);
         byte[] bytes = limited(input, MAX_FILE);
         if (bytes.length == 0) throw new IOException("The file is empty.");
-        write(asset, encrypt(dataKey, path, bytes));
+        write(asset, bytes);
         Set<String> previous;
         Set<String> retained;
         try {
@@ -200,8 +231,7 @@ final class Vault {
 
     synchronized byte[] attachment(String id) throws Exception {
         if (!validId(id)) throw new IOException("Invalid attachment.");
-        String path = blobName(id);
-        return decrypt(dataKey, path, readFile(new File(folder, path), MAX_FILE + 28));
+        return readFile(new File(folder, blobName(id)), MAX_FILE);
     }
 
     synchronized void remove(Change change) throws Exception {
@@ -218,30 +248,86 @@ final class Vault {
         }
     }
 
-    synchronized void backup(OutputStream destination, char[] passphrase) throws Exception {
+    synchronized void backup(OutputStream destination) throws Exception {
         JSONObject state = read();
-        byte[] salt = random(16);
-        byte[] key = encrypt(passwordKey(passphrase, salt), "backup-key", dataKey.getEncoded());
-        destination.write(MAGIC);
-        destination.write(salt);
-        destination.write(key);
         try (ZipOutputStream zip = new ZipOutputStream(destination)) {
             zip.setLevel(0);
-            add(zip, STATE, MAX_STATE + 28);
+            zip.putNextEntry(new ZipEntry(PLAIN_STATE));
+            JSONObject portable = new JSONObject(state.toString());
+            portable.remove("githubToken");
+            portable.remove(GoogleAccount.FIELD);
+            portable.remove("driveSync");
+            zip.write(portable.toString().getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
             long size = 0;
             for (String path : attachments(state)) {
                 size += new File(folder, path).length();
-                if (size > MAX_ARCHIVE) throw new IOException("This vault is too large for one backup.");
-                add(zip, path, MAX_FILE + 28);
+                if (size > MAX_ARCHIVE) throw new IOException("The records and files are too large for one backup.");
+                zip.putNextEntry(new ZipEntry(path));
+                zip.write(readFile(new File(folder, path), MAX_FILE));
+                zip.closeEntry();
             }
         }
     }
 
     synchronized void restore(InputStream source, char[] passphrase) throws Exception {
-        DataInputStream header = new DataInputStream(source);
-        byte[] magic = new byte[MAGIC.length];
-        header.readFully(magic);
-        if (!Arrays.equals(MAGIC, magic)) throw new IOException("This is not a Rentals backup.");
+        BufferedInputStream buffered = new BufferedInputStream(source, 16);
+        buffered.mark(MAGIC.length);
+        byte[] header = new byte[MAGIC.length];
+        int read = 0;
+        while (read < header.length) {
+            int count = buffered.read(header, read, header.length - read);
+            if (count < 0) break;
+            read += count;
+        }
+        if (read == MAGIC.length && Arrays.equals(MAGIC, header)) {
+            if (passphrase == null || passphrase.length == 0) {
+                throw new IOException("Enter the backup passphrase.");
+            }
+            restoreLegacyEncrypted(buffered, passphrase);
+            return;
+        }
+        buffered.reset();
+        restorePlainZip(buffered);
+    }
+
+    private void restorePlainZip(InputStream source) throws Exception {
+        File staged = newFolder();
+        try {
+            Set<String> files = new HashSet<>();
+            long size = 0;
+            try (ZipInputStream zip = new ZipInputStream(source)) {
+                ZipEntry entry;
+                while ((entry = zip.getNextEntry()) != null) {
+                    String name = entry.getName();
+                    int limit = PLAIN_STATE.equals(name) ? MAX_STATE : MAX_FILE;
+                    if ((!PLAIN_STATE.equals(name) && !validBlob(name)) || !files.add(name)) {
+                        throw new IOException("Invalid backup entry.");
+                    }
+                    byte[] payload = limited(zip, limit);
+                    size += payload.length;
+                    if (size > MAX_ARCHIVE + MAX_STATE) throw new IOException("Backup is too large.");
+                    write(new File(staged, name), payload);
+                    zip.closeEntry();
+                }
+            }
+            JSONObject restored = readState(staged);
+            files.remove(PLAIN_STATE);
+            if (!files.equals(attachments(restored))) throw new IOException("Backup attachments are incomplete.");
+            restored.remove("githubToken");
+            restored.remove(GoogleAccount.FIELD);
+            restored.remove("driveSync");
+            write(new File(staged, PLAIN_STATE), restored.toString().getBytes(StandardCharsets.UTF_8));
+            File previous = folder;
+            select(staged);
+            if (previous != null) deleteFolder(previous);
+        } finally {
+            if (!staged.equals(folder)) deleteFolder(staged);
+        }
+    }
+
+    private void restoreLegacyEncrypted(InputStream remainder, char[] passphrase) throws Exception {
+        DataInputStream header = new DataInputStream(remainder);
         byte[] salt = new byte[16];
         byte[] sealed = new byte[60];
         header.readFully(salt);
@@ -252,69 +338,60 @@ final class Vault {
         try {
             Set<String> files = new HashSet<>();
             long size = 0;
-            try (ZipInputStream zip = new ZipInputStream(source)) {
+            JSONObject restored = null;
+            try (ZipInputStream zip = new ZipInputStream(remainder)) {
                 ZipEntry entry;
                 while ((entry = zip.getNextEntry()) != null) {
                     String name = entry.getName();
-                    int limit = STATE.equals(name) ? MAX_STATE : MAX_FILE;
-                    if ((!STATE.equals(name) && !validBlob(name)) || !files.add(name)) {
+                    int limit = LEGACY_STATE.equals(name) ? MAX_STATE : MAX_FILE;
+                    if ((!LEGACY_STATE.equals(name) && !validLegacyBlob(name)) || !files.add(name)) {
                         throw new IOException("Invalid backup entry.");
                     }
                     byte[] encrypted = limited(zip, limit + 28);
                     size += encrypted.length;
                     if (size > MAX_ARCHIVE + MAX_STATE) throw new IOException("Backup is too large.");
-                    decrypt(restoredKey, name, encrypted);
-                    write(new File(staged, name), encrypted);
+                    byte[] plain = decrypt(restoredKey, name, encrypted);
+                    if (LEGACY_STATE.equals(name)) {
+                        restored = parseState(plain);
+                    } else {
+                        String id = name.substring(4, 40);
+                        write(new File(staged, blobName(id)), plain);
+                    }
                     zip.closeEntry();
                 }
             }
-            JSONObject restored = readState(staged, restoredKey);
-            files.remove(STATE);
-            if (!files.equals(attachments(restored))) throw new IOException("Backup attachments are incomplete.");
+            if (restored == null) throw new IOException("Backup records are missing.");
+            files.remove(LEGACY_STATE);
+            if (!files.equals(legacyAttachments(restored))) throw new IOException("Backup attachments are incomplete.");
             restored.remove("githubToken");
             restored.remove(GoogleAccount.FIELD);
             restored.remove("driveSync");
-            write(new File(staged, STATE), encrypt(restoredKey, STATE, restored.toString().getBytes(StandardCharsets.UTF_8)));
-            writeKey(staged, restoredKey);
+            write(new File(staged, PLAIN_STATE), restored.toString().getBytes(StandardCharsets.UTF_8));
             File previous = folder;
-            select(staged, restoredKey);
-            deleteFolder(previous);
+            select(staged);
+            if (previous != null) deleteFolder(previous);
         } finally {
             if (!staged.equals(folder)) deleteFolder(staged);
         }
     }
 
-    private void add(ZipOutputStream zip, String path, int limit) throws Exception {
-        zip.putNextEntry(new ZipEntry(path));
-        if (STATE.equals(path)) {
-            JSONObject portable = read();
-            portable.remove("githubToken");
-            portable.remove(GoogleAccount.FIELD);
-            portable.remove("driveSync");
-            zip.write(encrypt(dataKey, STATE, portable.toString().getBytes(StandardCharsets.UTF_8)));
-        } else {
-            zip.write(readFile(new File(folder, path), limit));
-        }
-        zip.closeEntry();
-    }
-
     private void writeState(JSONObject state) throws Exception {
         byte[] bytes = state.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_STATE) throw new IOException("The records are too large.");
-        write(new File(folder, STATE), encrypt(dataKey, STATE, bytes));
+        write(new File(folder, PLAIN_STATE), bytes);
     }
 
-    private static JSONObject readState(File directory, SecretKey key) throws Exception {
-        byte[] data = readFile(new File(directory, STATE), MAX_STATE + 28);
-        JSONObject state = new JSONObject(new String(decrypt(key, STATE, data), StandardCharsets.UTF_8));
+    private static JSONObject readState(File directory) throws Exception {
+        byte[] data = readFile(new File(directory, PLAIN_STATE), MAX_STATE);
+        return parseState(data);
+    }
+
+    private static JSONObject parseState(byte[] data) throws Exception {
+        JSONObject state = new JSONObject(new String(data, StandardCharsets.UTF_8));
         if (state.optInt("schema") != 1 || state.optJSONArray("properties") == null) {
-            throw new IOException("This vault format is not supported.");
+            throw new IOException("This backup format is not supported.");
         }
         return state;
-    }
-
-    private void writeKey(File directory, SecretKey key) throws Exception {
-        write(new File(directory, KEY), encrypt(deviceKey(), KEY, key.getEncoded()));
     }
 
     private File newFolder() throws IOException {
@@ -323,10 +400,9 @@ final class Vault {
         return directory;
     }
 
-    private void select(File directory, SecretKey key) throws Exception {
+    private void select(File directory) throws Exception {
         write(active, directory.getName().getBytes(StandardCharsets.US_ASCII));
         folder = directory;
-        dataKey = key;
     }
 
     private static SecretKey deviceKey() throws Exception {
@@ -341,7 +417,7 @@ final class Vault {
         return generator.generateKey();
     }
 
-    static SecretKey passwordKey(char[] passphrase, byte[] salt) throws Exception {
+    private static SecretKey passwordKey(char[] passphrase, byte[] salt) throws Exception {
         PBEKeySpec spec = new PBEKeySpec(passphrase, salt, 600_000, 256);
         try {
             byte[] key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
@@ -351,23 +427,7 @@ final class Vault {
         }
     }
 
-    private static byte[] random(int size) {
-        byte[] bytes = new byte[size];
-        RANDOM.nextBytes(bytes);
-        return bytes;
-    }
-
-    static byte[] encrypt(SecretKey key, String name, byte[] input) throws Exception {
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, key);
-        cipher.updateAAD(name.getBytes(StandardCharsets.US_ASCII));
-        byte[] encrypted = cipher.doFinal(input);
-        byte[] output = Arrays.copyOf(cipher.getIV(), 12 + encrypted.length);
-        System.arraycopy(encrypted, 0, output, 12, encrypted.length);
-        return output;
-    }
-
-    static byte[] decrypt(SecretKey key, String name, byte[] input) throws Exception {
+    private static byte[] decrypt(SecretKey key, String name, byte[] input) throws Exception {
         if (input.length < 28) throw new IOException("Encrypted file is incomplete.");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, input, 0, 12));
@@ -414,28 +474,39 @@ final class Vault {
         return id != null && id.matches("[0-9a-f-]{36}");
     }
 
-    private static String blobName(String id) { return "doc-" + id + ".bin"; }
+    private static String blobName(String id) { return "doc-" + id + ".raw"; }
+
+    private static String legacyBlobName(String id) { return "doc-" + id + ".bin"; }
 
     private static boolean validBlob(String name) {
+        return name.length() == 44 && name.startsWith("doc-") && name.endsWith(".raw")
+                && validId(name.substring(4, 40));
+    }
+
+    private static boolean validLegacyBlob(String name) {
         return name.length() == 44 && name.startsWith("doc-") && name.endsWith(".bin")
                 && validId(name.substring(4, 40));
     }
 
     private static Set<String> attachments(JSONObject state) {
         Set<String> found = new HashSet<>();
-        collect(state, found);
+        for (String id : attachmentIds(state)) found.add(blobName(id));
         return found;
     }
 
-    private static void collect(Object value, Set<String> found) {
-        if (value instanceof JSONObject) {
-            JSONObject object = (JSONObject) value;
+    private static Set<String> legacyAttachments(JSONObject state) {
+        Set<String> found = new HashSet<>();
+        for (String id : attachmentIds(state)) found.add(legacyBlobName(id));
+        return found;
+    }
+
+    private static void collectIds(Object value, Set<String> found) {
+        if (value instanceof JSONObject object) {
             String id = object.optString("blob");
-            if (validId(id)) found.add(blobName(id));
-            object.keys().forEachRemaining(key -> collect(object.opt(key), found));
-        } else if (value instanceof JSONArray) {
-            JSONArray array = (JSONArray) value;
-            for (int i = 0; i < array.length(); i++) collect(array.opt(i), found);
+            if (validId(id)) found.add(id);
+            object.keys().forEachRemaining(key -> collectIds(object.opt(key), found));
+        } else if (value instanceof JSONArray array) {
+            for (int i = 0; i < array.length(); i++) collectIds(array.opt(i), found);
         }
     }
 

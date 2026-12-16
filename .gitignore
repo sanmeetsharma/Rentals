@@ -1,6 +1,7 @@
 .gradle/
 .idea/
 .android/
+.codex-attachments/
 build/
 local.properties
 *.iml

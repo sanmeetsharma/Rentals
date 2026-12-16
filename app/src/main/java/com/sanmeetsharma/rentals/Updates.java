@@ -18,23 +18,33 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 
 import javax.net.ssl.HttpsURLConnection;
 
 final class Updates {
+    private static final String REPO = "https://github.com/sanmeetsharma/Rentals";
     private static final String API = "https://api.github.com/repos/sanmeetsharma/Rentals";
+    private static final Set<String> ALLOWED_HOSTS = Set.of(
+            "github.com",
+            "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com"
+    );
     private static final int MAX_APK = 100 * 1024 * 1024;
 
-    record Release(long id, String version, String digest, long size) {}
+    record Release(long id, String version, String digest, long size, String downloadUrl) {}
 
     private Updates() {}
 
-    static Release latest(String token) throws Exception {
-        HttpsURLConnection connection = connect(new URL(API + "/releases/latest"), token, "application/vnd.github+json");
+    static Release latest() throws Exception {
+        HttpsURLConnection connection = connect(new URL(API + "/releases/latest"), "application/vnd.github+json");
         try {
             int status = connection.getResponseCode();
-            if (status == 401 || status == 403 || status == 404) {
-                throw new IOException("GitHub could not open the release. Check your read-only token and release access.");
+            if (status == 404) {
+                throw new IOException("No public release found yet.");
+            }
+            if (status == 403 || status == 429) {
+                throw new IOException("GitHub temporarily limited update checks. Try again shortly.");
             }
             if (status != 200) throw new IOException("GitHub returned HTTP " + status + ".");
             try (InputStream input = connection.getInputStream()) {
@@ -44,7 +54,8 @@ final class Updates {
                     JSONObject asset = assets.getJSONObject(i);
                     if ("Rentals.apk".equals(asset.optString("name"))) {
                         return new Release(asset.getLong("id"), data.getString("tag_name"),
-                                asset.optString("digest"), asset.getLong("size"));
+                                asset.optString("digest"), asset.getLong("size"),
+                                asset.optString("browser_download_url"));
                     }
                 }
                 throw new IOException("The latest release has no Rentals.apk.");
@@ -54,26 +65,30 @@ final class Updates {
         }
     }
 
-    static File download(Context context, Release release, String token) throws Exception {
+    static File download(Context context, Release release) throws Exception {
         if (!release.digest().matches("sha256:[a-f0-9]{64}") || release.size() <= 0 || release.size() > MAX_APK) {
             throw new IOException("The release did not provide a valid APK checksum and size.");
         }
         File directory = new File(context.getCacheDir(), "updates");
         if (!directory.isDirectory() && !directory.mkdirs()) throw new IOException("Could not prepare the update.");
         File staged = new File(directory, "Rentals.apk");
-        HttpsURLConnection connection = connect(new URL(API + "/releases/assets/" + release.id()),
-                token, "application/octet-stream");
+        URL initialUrl = release.downloadUrl() != null && release.downloadUrl().startsWith(REPO + "/releases/download/")
+                ? new URL(release.downloadUrl())
+                : new URL(API + "/releases/assets/" + release.id());
+        HttpsURLConnection connection = connect(initialUrl, "application/octet-stream");
         boolean verified = false;
         try {
             int status = connection.getResponseCode();
-            if (status == 302 || status == 307) {
-                URL download = new URL(connection.getHeaderField("Location"));
-                if (!"https".equals(download.getProtocol()) || !("release-assets.githubusercontent.com".equals(download.getHost())
-                        || "objects.githubusercontent.com".equals(download.getHost()))) {
+            for (int redirects = 0; (status == 301 || status == 302 || status == 303 || status == 307 || status == 308)
+                    && redirects < 3; redirects++) {
+                String target = connection.getHeaderField("Location");
+                if (target == null) throw new IOException("Missing GitHub download redirect.");
+                URL next = new URL(target);
+                if (!"https".equals(next.getProtocol()) || !ALLOWED_HOSTS.contains(next.getHost())) {
                     throw new IOException("Unexpected GitHub download address.");
                 }
                 connection.disconnect();
-                connection = connect(download, "", "application/octet-stream");
+                connection = connect(next, "application/octet-stream");
                 status = connection.getResponseCode();
             }
             if (status != 200) throw new IOException("Download failed with HTTP " + status + ".");
@@ -125,15 +140,14 @@ final class Updates {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
     }
 
-    private static HttpsURLConnection connect(URL url, String token, String accept) throws IOException {
+    private static HttpsURLConnection connect(URL url, String accept) throws IOException {
         HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(15_000);
         connection.setReadTimeout(25_000);
         connection.setRequestProperty("Accept", accept);
         connection.setRequestProperty("User-Agent", "Rentals-Android");
-        if (!token.isEmpty()) {
-            connection.setRequestProperty("Authorization", "Bearer " + token);
+        if ("api.github.com".equals(url.getHost())) {
             connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
         }
         return connection;

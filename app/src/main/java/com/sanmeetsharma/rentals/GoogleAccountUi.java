@@ -13,11 +13,18 @@ import com.google.android.gms.common.api.Scope;
 import org.json.JSONObject;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 final class GoogleAccountUi {
+    static final List<Scope> SCOPES = Arrays.asList(
+            new Scope("openid"),
+            new Scope("email"),
+            new Scope("https://www.googleapis.com/auth/drive.appdata")
+    );
+
     private static final int PICK_ACCOUNT = 316;
     private static final int IDENTITY_CONSENT = 317;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
@@ -41,17 +48,6 @@ final class GoogleAccountUi {
     void saveState(Bundle out) {
         out.putBoolean("choosingGoogleAccount", choosing);
         if (consentPending) out.putString("googleIdentityConsent", authorizing);
-    }
-
-    void settings() {
-        app.section("Google account", "", null);
-        String email = email();
-        if (email.isEmpty()) {
-            app.card("Connect your Google account", "Use it to set up Drive sync across your phones.", "", null,
-                    "Sign in with Google", () -> requireAccount(null));
-        } else {
-            app.card(email, "Signed in on this phone", "", null, "Sign out", app.driveSync()::signOut);
-        }
     }
 
     void requireAccount(Consumer<String> callback) {
@@ -111,7 +107,7 @@ final class GoogleAccountUi {
         authorizing = account;
         AuthorizationRequest request = AuthorizationRequest.builder()
                 .setAccount(new Account(account, GOOGLE))
-                .setRequestedScopes(Arrays.asList(new Scope("openid"), new Scope("email"))).build();
+                .setRequestedScopes(SCOPES).build();
         try {
             Identity.getAuthorizationClient(app).authorize(request)
                     .addOnSuccessListener(result -> app.afterUnlock(() -> authorized(account, result)))
@@ -135,20 +131,20 @@ final class GoogleAccountUi {
         }
         String token = result.getAccessToken();
         if (token == null || token.isEmpty()) {
-            failed("Google did not grant access to the account email.");
+            failed("Google did not grant access to the account and Drive sync.");
             return;
         }
         IO.execute(() -> {
             try {
                 String email = GoogleAccount.verify(token, account);
-                app.runOnUiThread(() -> app.afterUnlock(() -> complete(account, email)));
+                app.runOnUiThread(() -> app.afterUnlock(() -> complete(account, email, token)));
             } catch (Exception ignored) {
                 app.runOnUiThread(() -> app.afterUnlock(() -> failed("Could not verify your Google account. Try signing in again.")));
             }
         });
     }
 
-    private void complete(String account, String email) {
+    private void complete(String account, String email, String token) {
         if (!account.equals(authorizing)) return;
         Consumer<String> callback = onSignIn;
         clear();
@@ -156,11 +152,12 @@ final class GoogleAccountUi {
             app.mutate(root -> {
                 JSONObject drive = root.optJSONObject("driveSync");
                 if (drive != null && !email.equalsIgnoreCase(drive.optString("account"))) {
-                    throw new IllegalArgumentException("Disconnect Drive sync before switching Google accounts.");
+                    root.remove("driveSync");
                 }
                 root.put(GoogleAccount.FIELD, email);
             });
-            if (callback != null && app.tab == 3) callback.accept(email);
+            app.driveSync().onSignedIn(email, token);
+            if (callback != null) callback.accept(email);
         } catch (IllegalArgumentException error) {
             app.notice(error.getMessage());
         } catch (Exception error) {

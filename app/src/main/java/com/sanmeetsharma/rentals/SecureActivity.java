@@ -213,7 +213,7 @@ abstract class SecureActivity extends ComponentActivity {
                 deviceUnlock.authenticate(true);
             }));
         } else {
-            content.addView(ui.text("Set a PIN, pattern, or password in Android Settings to open the vault.", 16, Ui.MUTED, false));
+            content.addView(ui.text("Set a PIN, pattern, or password in Android Settings to open Rentals.", 16, Ui.MUTED, false));
             ui.gap(content, 23);
             content.addView(ui.button("Set up screen lock", true, deviceUnlock::openSettings));
         }

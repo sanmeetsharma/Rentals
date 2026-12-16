@@ -1,15 +1,14 @@
 package com.sanmeetsharma.rentals;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -18,95 +17,94 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import javax.crypto.AEADBadTagException;
-import javax.crypto.SecretKey;
-
 final class DriveSync {
-    enum Mode { START, JOIN, SYNC }
+    static final String REVISION = "revision";
+    static final String ATTACHMENT = "attachment";
+    private static final int FORMAT_VERSION = 2;
+
+    interface Store {
+        List<DriveSyncStore.Entry> entries() throws Exception;
+        byte[] download(DriveSyncStore.Entry entry, int limit) throws Exception;
+        DriveSyncStore.Entry upload(String id, String kind, String vaultId, List<String> parents, byte[] payload)
+                throws Exception;
+    }
+
+    interface LocalVault {
+        Vault.SyncView syncView() throws Exception;
+        void rememberSync(Vault.SyncView expected, JSONObject config) throws Exception;
+        boolean hasSyncAttachment(Vault.SyncView expected, String id) throws Exception;
+        byte[] syncAttachment(Vault.SyncView expected, String id) throws Exception;
+        void stageSyncAttachment(Vault.SyncView expected, String id, byte[] data) throws Exception;
+        void applySync(Vault.SyncView expected, JSONObject remote, JSONObject config) throws Exception;
+    }
 
     static final class Changed extends IOException {}
     static final class UserError extends Exception {
         UserError(String message) { super(message); }
     }
 
-    private static final String REVISION = "revision";
-    private static final String ATTACHMENT = "attachment";
     private static final Comparator<DriveSyncStore.Entry> OLDEST = Comparator
             .comparing(DriveSyncStore.Entry::created).thenComparing(DriveSyncStore.Entry::id);
 
-    private final DriveSyncStore store;
-    private final Vault vault;
+    private final Store store;
+    private final LocalVault vault;
     private final Map<String, DriveSyncStore.Entry> revisions = new HashMap<>();
     private final Map<String, DriveSyncStore.Entry> attachments = new HashMap<>();
     private final Map<String, JSONObject> downloaded = new HashMap<>();
-    private String salt;
-    private SecretKey key;
+    private String vaultId;
 
-    DriveSync(DriveSyncStore store, Vault vault) {
+    DriveSync(Store store, LocalVault vault) {
         this.store = store;
         this.vault = vault;
     }
 
-    boolean synchronize(String account, String passphrase, String connection, Mode mode, SyncMerge.Preference preference)
-            throws Exception {
+    boolean synchronize(String account, SyncMerge.Preference preference) throws Exception {
         Vault.SyncView local = vault.syncView();
-        if (!local.connection().equals(connection)) throw new Changed();
-        JSONObject config = local.state().optJSONObject("driveSync");
-        if (mode != Mode.SYNC && (config != null || !account.equals(local.state().optString(GoogleAccount.FIELD)))) {
-            throw new Changed();
-        }
-        if (mode == Mode.SYNC && (config == null || !account.equals(config.optString("account")))) throw new Changed();
+        if (!account.equals(local.state().optString(GoogleAccount.FIELD))) throw new Changed();
+        JSONObject savedConfig = local.state().optJSONObject("driveSync");
+        JSONObject config = savedConfig != null
+                && savedConfig.optInt("version") == FORMAT_VERSION
+                && account.equals(savedConfig.optString("account"))
+                ? savedConfig : null;
+
         List<DriveSyncStore.Entry> files = store.entries();
         for (DriveSyncStore.Entry entry : files) {
             if (REVISION.equals(entry.kind())) revisions.put(entry.id(), entry);
         }
 
+        String connectionId = config == null || config.optString("id").isEmpty() ? Vault.id() : config.optString("id");
         if (revisions.isEmpty()) {
-            if (mode == Mode.JOIN) throw new UserError("Start sync on the phone with your records first.");
-            if (mode == Mode.SYNC) throw new UserError("The Rentals sync vault is unavailable in Google Drive.");
-            byte[] random = new byte[16];
-            new SecureRandom().nextBytes(random);
-            salt = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
-        } else {
-            if (mode == Mode.START) throw new UserError("This account already has a sync vault. Choose Connect this phone.");
-            salt = revisions.values().iterator().next().salt();
-            for (DriveSyncStore.Entry revision : revisions.values()) {
-                if (!salt.equals(revision.salt())) throw new UserError("Google Drive contains two different Rentals sync vaults.");
-            }
-            if (config != null && !salt.equals(config.optString("salt"))) {
-                throw new UserError("This Google account now has a different Rentals sync vault.");
-            }
+            vaultId = Vault.id();
+            collectAttachments(files);
+            DriveSyncStore.Entry first = upload(local, local.records(), Collections.emptyList());
+            vault.rememberSync(local, config(account, first, local.fingerprint(), connectionId));
+            return false;
         }
-        for (DriveSyncStore.Entry entry : files) {
-            if (ATTACHMENT.equals(entry.kind()) && salt.equals(entry.salt())) attachments.put(entry.id(), entry);
+
+        vaultId = revisions.values().iterator().next().vaultId();
+        for (DriveSyncStore.Entry revision : revisions.values()) {
+            if (!vaultId.equals(revision.vaultId())) throw new UserError("Google Drive contains two different Rentals sync chains.");
         }
+        if (config != null && !vaultId.equals(config.optString("vault"))) {
+            throw new UserError("This Google account now has a different Rentals sync vault. Sign out and sign in again to re-sync.");
+        }
+        collectAttachments(files);
+
         if (config != null && local.fingerprint().equals(config.optString("fingerprint"))) {
             List<DriveSyncStore.Entry> heads = heads();
             if (heads.size() == 1 && heads.get(0).id().equals(config.optString("head"))) return false;
         }
-        byte[] keySalt = Base64.getUrlDecoder().decode(salt);
-        if (keySalt.length != 16) throw new IOException("Invalid sync vault salt.");
-        char[] password = passphrase.toCharArray();
-        try {
-            key = Vault.passwordKey(password, keySalt);
-        } finally {
-            Arrays.fill(password, '\0');
-        }
 
-        if (mode == Mode.START) {
-            DriveSyncStore.Entry first = upload(local, local.records(), Collections.emptyList());
-            vault.rememberSync(local, config(account, passphrase, first, local.fingerprint(), Vault.id()));
-            return false;
-        }
-
-        String connectionId = config == null ? Vault.id() : config.optString("id");
-        if (mode == Mode.SYNC) {
-            String localHead = config.getString("head");
-            if (!revisions.containsKey(localHead)) throw new UserError("This phone’s last sync revision is missing from Google Drive.");
+        if (config != null) {
+            String localHead = config.optString("head");
+            if (!revisions.containsKey(localHead)) {
+                throw new UserError("This phone’s last sync revision is missing from Google Drive.");
+            }
             if (!local.fingerprint().equals(config.optString("fingerprint"))) {
                 String uploadedFingerprint = local.fingerprint();
                 DriveSyncStore.Entry saved = upload(local, local.records(), Collections.singletonList(localHead));
-                vault.rememberSync(local, config(account, passphrase, saved, uploadedFingerprint, connectionId));
+                config = config(account, saved, uploadedFingerprint, connectionId);
+                vault.rememberSync(local, config);
                 local = vault.syncView();
                 if (!local.connection().equals(connectionId) || !local.fingerprint().equals(uploadedFingerprint)) {
                     throw new Changed();
@@ -115,96 +113,91 @@ final class DriveSync {
         }
 
         List<DriveSyncStore.Entry> heads = heads();
-        if (mode == Mode.JOIN && !Ledger.rows(local.records(), "properties").isEmpty()) {
-            if (heads.size() != 1 || !local.fingerprint().equals(SyncMerge.fingerprint(read(heads.get(0))))) {
-                throw new UserError("This phone already has different records. Its vault was kept. Connect from a fresh installation to use the shared records.");
-            }
-        }
         while (heads.size() > 1) {
             DriveSyncStore.Entry first = heads.get(0);
             DriveSyncStore.Entry second = heads.get(1);
             DriveSyncStore.Entry ancestor = commonAncestor(first, second);
             if (ancestor == null) throw new UserError("Google Drive contains unrelated sync histories.");
             JSONObject merged = SyncMerge.merge(read(ancestor), read(first), read(second), preference);
-            List<String> parents = new ArrayList<>();
-            parents.add(first.id());
-            parents.add(second.id());
-            upload(local, merged, parents);
+            upload(local, merged, Arrays.asList(first.id(), second.id()));
             heads = heads();
         }
         DriveSyncStore.Entry head = heads.get(0);
-        JSONObject previous = local.state().optJSONObject("driveSync");
-        if (previous != null && head.id().equals(previous.optString("head"))
-                && local.fingerprint().equals(previous.optString("fingerprint"))) {
-            return false;
-        }
-
         JSONObject remote = read(head);
         String remoteFingerprint = SyncMerge.fingerprint(remote);
-        JSONObject saved = config(account, passphrase, head, remoteFingerprint, connectionId);
+        SyncMerge.validate(remote);
+
+        if (config == null) {
+            if (local.fingerprint().equals(remoteFingerprint)) {
+                vault.rememberSync(local, config(account, head, remoteFingerprint, connectionId));
+                return false;
+            }
+            if (!Ledger.rows(local.records(), "properties").isEmpty()) {
+                JSONObject baseline = new JSONObject().put("schema", 1).put("properties", new JSONArray());
+                JSONObject merged = SyncMerge.merge(baseline, remote, local.records(), preference);
+                String mergedFingerprint = SyncMerge.fingerprint(merged);
+                stageMissingAttachments(local, merged);
+                DriveSyncStore.Entry targetHead = mergedFingerprint.equals(remoteFingerprint)
+                        ? head : upload(local, merged, Collections.singletonList(head.id()));
+                vault.applySync(local, merged, config(account, targetHead, mergedFingerprint, connectionId));
+                return !local.fingerprint().equals(mergedFingerprint);
+            }
+            stageMissingAttachments(local, remote);
+            vault.applySync(local, remote, config(account, head, remoteFingerprint, connectionId));
+            return true;
+        }
+
         if (local.fingerprint().equals(remoteFingerprint)) {
-            vault.rememberSync(local, saved);
+            if (!head.id().equals(config.optString("head"))) {
+                vault.rememberSync(local, config(account, head, remoteFingerprint, connectionId));
+            }
             return false;
         }
-        SyncMerge.validate(remote);
-        for (String id : Vault.attachmentIds(remote)) {
+        stageMissingAttachments(local, remote);
+        vault.applySync(local, remote, config(account, head, remoteFingerprint, connectionId));
+        return true;
+    }
+
+    private void collectAttachments(List<DriveSyncStore.Entry> files) {
+        for (DriveSyncStore.Entry entry : files) {
+            if (ATTACHMENT.equals(entry.kind()) && vaultId.equals(entry.vaultId())) {
+                attachments.put(entry.id(), entry);
+            }
+        }
+    }
+
+    private void stageMissingAttachments(Vault.SyncView local, JSONObject target) throws Exception {
+        for (String id : Vault.attachmentIds(target)) {
             if (vault.hasSyncAttachment(local, id)) continue;
             DriveSyncStore.Entry entry = attachments.get(id);
             if (entry == null) throw new IOException("Google Drive sync attachment is missing.");
-            byte[] decrypted = Vault.decrypt(key, attachmentKey(id), store.download(entry, Vault.MAX_FILE + 28));
-            try {
-                vault.stageSyncAttachment(local, id, decrypted);
-            } finally {
-                Arrays.fill(decrypted, (byte) 0);
-            }
+            vault.stageSyncAttachment(local, id, store.download(entry, Vault.MAX_FILE));
         }
-        vault.applySync(local, remote, saved);
-        return true;
     }
 
     private DriveSyncStore.Entry upload(Vault.SyncView local, JSONObject data, List<String> parents) throws Exception {
         for (String id : Vault.attachmentIds(data)) {
             if (attachments.containsKey(id)) continue;
-            byte[] plain = vault.syncAttachment(local, id);
-            try {
-                byte[] encrypted = Vault.encrypt(key, attachmentKey(id), plain);
-                attachments.put(id, store.upload(id, ATTACHMENT, salt, Collections.emptyList(), encrypted));
-            } finally {
-                Arrays.fill(plain, (byte) 0);
-            }
+            byte[] bytes = vault.syncAttachment(local, id);
+            attachments.put(id, store.upload(id, ATTACHMENT, vaultId, Collections.emptyList(), bytes));
         }
         String id = Vault.id();
-        byte[] plain = data.toString().getBytes(StandardCharsets.UTF_8);
-        if (plain.length > Vault.MAX_STATE) throw new IOException("The sync records are too large.");
-        try {
-            byte[] encrypted = Vault.encrypt(key, revisionKey(id, parents), plain);
-            DriveSyncStore.Entry entry = store.upload(id, REVISION, salt, parents, encrypted);
-            revisions.put(id, entry);
-            downloaded.put(id, data);
-            return entry;
-        } finally {
-            Arrays.fill(plain, (byte) 0);
-        }
+        byte[] payload = data.toString().getBytes(StandardCharsets.UTF_8);
+        if (payload.length > Vault.MAX_STATE) throw new IOException("The sync records are too large.");
+        DriveSyncStore.Entry entry = store.upload(id, REVISION, vaultId, parents, payload);
+        revisions.put(id, entry);
+        downloaded.put(id, data);
+        return entry;
     }
 
     private JSONObject read(DriveSyncStore.Entry entry) throws Exception {
         JSONObject cached = downloaded.get(entry.id());
         if (cached != null) return cached;
-        byte[] encrypted = store.download(entry, Vault.MAX_STATE + 28);
-        byte[] plain;
-        try {
-            plain = Vault.decrypt(key, revisionKey(entry.id(), entry.parents()), encrypted);
-        } catch (AEADBadTagException error) {
-            throw new UserError("Could not unlock the Drive vault. Check the sync passphrase.");
-        }
-        try {
-            JSONObject records = new JSONObject(new String(plain, StandardCharsets.UTF_8));
-            SyncMerge.validate(records);
-            downloaded.put(entry.id(), records);
-            return records;
-        } finally {
-            Arrays.fill(plain, (byte) 0);
-        }
+        byte[] raw = store.download(entry, Vault.MAX_STATE);
+        JSONObject records = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+        SyncMerge.validate(records);
+        downloaded.put(entry.id(), records);
+        return records;
     }
 
     private List<DriveSyncStore.Entry> heads() throws IOException {
@@ -245,16 +238,10 @@ final class DriveSync {
         return visited;
     }
 
-    private JSONObject config(String account, String passphrase, DriveSyncStore.Entry revision, String fingerprint,
+    private JSONObject config(String account, DriveSyncStore.Entry revision, String fingerprint,
                               String connection) throws Exception {
-        return new JSONObject().put("id", connection).put("account", account).put("passphrase", passphrase)
-                .put("salt", salt).put("head", revision.id()).put("fingerprint", fingerprint)
+        return new JSONObject().put("version", FORMAT_VERSION).put("id", connection).put("account", account)
+                .put("vault", vaultId).put("head", revision.id()).put("fingerprint", fingerprint)
                 .put("checked", Instant.now().toString());
     }
-
-    private static String revisionKey(String id, List<String> parents) {
-        return "drive-revision-v1:" + id + ":" + String.join(",", parents);
-    }
-
-    private static String attachmentKey(String id) { return "drive-attachment-v1:" + id; }
 }

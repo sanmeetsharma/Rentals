@@ -127,6 +127,17 @@ public class SyncMergeTest {
         assertEquals("Advance note", payment.getString("notes"));
     }
 
+    @Test public void mergesSeparateDevicesJoiningWithoutLosingEitherProperty() throws Exception {
+        JSONObject baseline = new JSONObject().put("schema", 1).put("properties", new JSONArray());
+        JSONObject remote = new JSONObject().put("schema", 1).put("properties", new JSONArray());
+        Ledger.create(remote, "properties").put("name", "Building A");
+        JSONObject local = new JSONObject().put("schema", 1).put("properties", new JSONArray());
+        Ledger.create(local, "properties").put("name", "Building B");
+
+        JSONObject merged = SyncMerge.merge(baseline, remote, local, SyncMerge.Preference.ASK);
+        assertEquals(2, Ledger.rows(merged, "properties").size());
+    }
+
     private JSONObject firstTenant(JSONObject state) throws Exception {
         return Ledger.require(state, "properties", "property").getJSONArray("units").getJSONObject(0)
                 .getJSONArray("tenants").getJSONObject(0);

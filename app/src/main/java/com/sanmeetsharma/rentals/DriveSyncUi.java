@@ -5,81 +5,97 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.InputType;
-import android.widget.EditText;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
-import com.google.android.gms.common.api.Scope;
 
 import org.json.JSONObject;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
-import java.util.Collections;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 final class DriveSyncUi {
     private static final int CONSENT = 315;
-
-    private static final Scope APP_DATA = new Scope("https://www.googleapis.com/auth/drive.appdata");
-    private static final long POLL_MILLIS = 60_000;
+    private static final long POLL_MILLIS = 4_000;
+    private static final long DEBOUNCE_MILLIS = 150;
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
-    private static final int SECRET = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
     private static final DateTimeFormatter CHECKED = DateTimeFormatter.ofPattern("d MMM, h:mm a", Locale.ENGLISH)
             .withZone(Ledger.INDIA);
 
-    private record Request(String account, String passphrase, String connection, DriveSync.Mode mode,
-                           SyncMerge.Preference preference, boolean manual) {}
+    private record Request(String account, SyncMerge.Preference preference, boolean manual) {}
 
     private final MainActivity app;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable automatic = () -> sync(false, SyncMerge.Preference.ASK);
-    private final Runnable poll = this::foreground;
     private Request working;
+    private boolean active;
+    private boolean showSyncing;
     private boolean queued;
     private boolean conflict;
     private String status = "";
+    private String tokenAccount = "";
+    private String cachedToken = "";
+
+    private final Runnable automatic = () -> sync(false, SyncMerge.Preference.ASK, false);
+    private final Runnable poll = this::pollTick;
 
     DriveSyncUi(MainActivity app) { this.app = app; }
 
+    private void pollTick() {
+        if (active && signedIn() && app.canAccess()) sync(false, SyncMerge.Preference.ASK, false);
+    }
+
     void settings() {
-        app.section("Sync across phones", "", null);
-        JSONObject config = config();
-        if (config == null) {
-            app.card("Start sync on this phone", "Use this phone’s records to start an encrypted vault in Google Drive.",
-                    "›", () -> setup(DriveSync.Mode.START));
-            app.card("Connect this phone", "Use the same Google account and sync passphrase as your first phone.",
-                    "›", () -> setup(DriveSync.Mode.JOIN));
+        app.section("Google sync", "", null);
+        String email = accountEmail();
+        if (email.isEmpty()) {
+            app.card("Sync with your Google account",
+                    "Sign in on any device to keep properties, rent, bills and attachments synced in real time.",
+                    "", null);
+            app.action("Sign in with Google", () -> app.googleAccount().requireAccount(null));
         } else {
-            String checked = config.optString("checked");
-            String description = config.optString("account");
-            if (!checked.isEmpty()) description += "\nLast synced " + CHECKED.format(Instant.parse(checked));
-            app.card("Google Drive sync", description, "", null, "Sync now", () -> sync(true, SyncMerge.Preference.ASK));
+            JSONObject config = config();
+            String checked = config == null ? "" : config.optString("checked");
+            String description = email + "\n" + (checked.isEmpty()
+                    ? "Real-time sync active"
+                    : "Real-time sync · Last synced " + CHECKED.format(Instant.parse(checked)));
+            app.card("Signed in with Google", description, "", null, "Sync now",
+                    () -> sync(true, SyncMerge.Preference.ASK, true));
             if (conflict) app.action("Resolve conflicting edits", this::resolve);
-            app.card("Disconnect this phone", "Keep the records currently on this phone.", "›", () -> disconnect(false));
+            app.card("Sign out", "Keep your local records on this phone and stop syncing.", "›", this::signOut);
         }
-        app.info(working != null ? "Syncing…" : status);
+        String note = working != null && showSyncing ? "Syncing…" : status;
+        app.info(note);
+    }
+
+    boolean hasConflict() { return conflict; }
+
+    void onSignedIn(String account, String token) {
+        tokenAccount = account;
+        cachedToken = token;
+        handler.removeCallbacks(automatic);
+        sync(true, SyncMerge.Preference.ASK, true);
     }
 
     void foreground() {
+        active = true;
         handler.removeCallbacks(poll);
-        if (config() == null || !app.canAccess()) return;
-        sync(false, SyncMerge.Preference.ASK);
+        if (!signedIn() || !app.canAccess()) return;
+        sync(false, SyncMerge.Preference.ASK, false);
         handler.postDelayed(poll, POLL_MILLIS);
     }
 
     void changed() {
-        if (config() == null) return;
+        if (!signedIn()) return;
         handler.removeCallbacks(automatic);
-        handler.postDelayed(automatic, 1_200);
+        handler.postDelayed(automatic, DEBOUNCE_MILLIS);
     }
 
     void stopped() {
-        handler.removeCallbacks(automatic);
+        active = false;
         handler.removeCallbacks(poll);
     }
 
@@ -92,75 +108,82 @@ final class DriveSyncUi {
                 return true;
             }
             try {
-                authorized(current, Identity.getAuthorizationClient(app).getAuthorizationResultFromIntent(data));
+                authorized(current, Identity.getAuthorizationClient(app).getAuthorizationResultFromIntent(data), false);
             } catch (Exception error) {
-                finish(current, false, "Could not authorize Google Drive. Check the app’s Google Cloud setup.", false, false);
+                finish(current, false, "Could not authorize Google Drive. Check the app’s Android OAuth setup.", false, false);
             }
             return true;
         }
         return false;
     }
 
+    private String accountEmail() {
+        return app.state == null ? "" : app.state.optString(GoogleAccount.FIELD);
+    }
+
+    private boolean signedIn() {
+        return !accountEmail().isEmpty();
+    }
+
     private JSONObject config() {
         return app.state == null ? null : app.state.optJSONObject("driveSync");
     }
 
-    private void setup(DriveSync.Mode mode) {
-        if (working == null) app.googleAccount().requireAccount(account -> passphrase(account, mode));
-    }
-
-    private void passphrase(String account, DriveSync.Mode mode) {
-        boolean start = mode == DriveSync.Mode.START;
-        MainActivity.Form form = app.new Form(start ? "Start encrypted sync" : "Connect this phone");
-        form.note(account);
-        form.note(start ? "Choose a sync passphrase with at least 12 characters. Enter it again on each phone you connect."
-                : "Enter the sync passphrase from your first phone.");
-        EditText password = form.field("Sync passphrase", "", SECRET);
-        EditText confirmed = start ? form.field("Confirm passphrase", "", SECRET) : null;
-        form.show(start ? "Start sync" : "Connect phone", () -> {
-            String passphrase = password.getText().toString();
-            if (passphrase.length() < 12) throw new IllegalArgumentException("Use a sync passphrase with at least 12 characters.");
-            if (confirmed != null && !passphrase.contentEquals(confirmed.getText())) {
-                throw new IllegalArgumentException("The passphrases differ.");
-            }
-            password.getText().clear();
-            if (confirmed != null) confirmed.getText().clear();
-            start(new Request(account, passphrase, "", mode, SyncMerge.Preference.ASK, true));
-        });
-    }
-
-    private void sync(boolean manual, SyncMerge.Preference preference) {
-        if (!app.canAccess() || app.vault == null) return;
-        JSONObject config = config();
-        if (config == null) return;
+    private void sync(boolean manual, SyncMerge.Preference preference, boolean highlightProgress) {
+        if (app.vault == null) return;
+        String account = accountEmail();
+        if (account.isEmpty()) return;
         if (working != null) {
             if (!manual) queued = true;
-            else app.notice("Google Drive sync is already running.");
+            else app.notice("Google sync is already running.");
             return;
         }
         if (!manual && conflict) return;
-        start(new Request(config.optString("account"), config.optString("passphrase"), config.optString("id"),
-                DriveSync.Mode.SYNC, preference, manual));
+        start(new Request(account, preference, manual), highlightProgress);
     }
 
-    private void start(Request request) {
-        if (working != null || !app.canAccess()) return;
+    private void start(Request request, boolean highlightProgress) {
+        if (working != null) return;
+        if (request.account.equals(tokenAccount) && !cachedToken.isEmpty()) {
+            working = request;
+            showSyncing = highlightProgress;
+            if (highlightProgress) {
+                status = "";
+                if (app.canAccess() && app.tab == 3) app.driveSyncRefreshed(false);
+            }
+            executeSync(request, cachedToken, false);
+            return;
+        }
+        if (!app.canAccess()) return;
         working = request;
-        status = "";
+        showSyncing = highlightProgress;
+        if (highlightProgress) {
+            status = "";
+            if (app.tab == 3) app.driveSyncRefreshed(false);
+        }
+        requestToken(request, false);
+    }
+
+    private void requestToken(Request request, boolean fallbackRetry) {
         AuthorizationRequest authorization = AuthorizationRequest.builder()
                 .setAccount(new Account(request.account, "com.google"))
-                .setRequestedScopes(Collections.singletonList(APP_DATA)).build();
-        app.driveSyncRefreshed(false);
+                .setRequestedScopes(GoogleAccountUi.SCOPES).build();
         Identity.getAuthorizationClient(app).authorize(authorization)
-                .addOnSuccessListener(result -> app.afterUnlock(() -> authorized(request, result)))
-                .addOnFailureListener(error -> app.afterUnlock(() -> finish(request, false,
-                        "Google Drive authorization is unavailable. Check that this build’s signing certificate is registered.", false, false)));
+                .addOnSuccessListener(result -> app.afterUnlock(() -> authorized(request, result, true)))
+                .addOnFailureListener(error -> {
+                    String message = fallbackRetry
+                            ? "Google Drive access expired. Tap Sync now to reconnect."
+                            : "Google Drive authorization is unavailable. Check that this build’s signing certificate is registered.";
+                    if (app.isFinishing() || app.isDestroyed()) return;
+                    if (app.canAccess()) finish(request, false, message, false, false);
+                    else app.afterUnlock(() -> finish(request, false, message, false, false));
+                });
     }
 
-    private void authorized(Request request, AuthorizationResult result) {
+    private void authorized(Request request, AuthorizationResult result, boolean fromAuthorize) {
         if (working != request) return;
         if (result.hasResolution()) {
-            if (!request.manual || result.getPendingIntent() == null) {
+            if (!request.manual || result.getPendingIntent() == null || !app.canAccess()) {
                 finish(request, false, "Tap Sync now to reconnect Google Drive.", false, false);
                 return;
             }
@@ -176,48 +199,81 @@ final class DriveSyncUi {
             finish(request, false, "Google Drive access is unavailable.", false, false);
             return;
         }
+        tokenAccount = request.account;
+        cachedToken = token;
+        executeSync(request, token, fromAuthorize);
+    }
+
+    private void executeSync(Request request, String token, boolean refreshedToken) {
         Vault vault = app.vault;
+        if (vault == null) {
+            app.runOnUiThread(() -> finish(request, false, "Storage is unavailable.", false, false));
+            return;
+        }
         IO.execute(() -> {
             boolean updated = false;
             boolean conflicting = false;
             boolean retry = false;
             String message;
             try {
-                updated = new DriveSync(new DriveSyncStore(token), vault).synchronize(request.account, request.passphrase,
-                        request.connection, request.mode, request.preference);
-                message = "Sync complete.";
+                updated = new DriveSync(new DriveSyncStore(token), vault)
+                        .synchronize(request.account, request.preference);
+                message = "Synced.";
             } catch (DriveSync.Changed error) {
                 message = "New edits are waiting to sync.";
-                retry = request.mode == DriveSync.Mode.SYNC;
+                retry = true;
             } catch (SyncMerge.Conflict error) {
                 message = error.getMessage();
                 conflicting = true;
             } catch (DriveSync.UserError error) {
                 message = error.getMessage();
             } catch (DriveSyncStore.AccessExpired error) {
+                if (!refreshedToken) {
+                    app.runOnUiThread(() -> {
+                        if (working != request || app.isFinishing() || app.isDestroyed()) return;
+                        cachedToken = "";
+                        if (app.canAccess()) {
+                            requestToken(request, true);
+                        } else {
+                            finish(request, false, "Google Drive access expired. Tap Sync now to reconnect.", false, false);
+                        }
+                    });
+                    return;
+                }
                 message = "Google Drive access expired. Tap Sync now to reconnect.";
             } catch (Exception error) {
-                message = "Google Drive sync could not finish. Try Sync now when you’re online.";
+                message = "Google sync could not finish. Check your connection and try Sync now.";
             }
             boolean recordsUpdated = updated;
             boolean hasConflict = conflicting;
             boolean tryAgain = retry;
             String outcome = message;
-            app.runOnUiThread(() -> app.afterUnlock(() -> finish(request, recordsUpdated, outcome, hasConflict, tryAgain)));
+            app.runOnUiThread(() -> finish(request, recordsUpdated, outcome, hasConflict, tryAgain));
         });
     }
 
     private void finish(Request request, boolean updated, String outcome, boolean conflicting, boolean retry) {
         if (working != request) return;
+        String previousStatus = status;
+        boolean previousConflict = conflict;
         working = null;
+        showSyncing = false;
         status = outcome;
         conflict = conflicting;
-        app.driveSyncRefreshed(updated);
-        if (request.manual) app.notice(status);
+
+        boolean shouldRefreshUi = updated || request.manual || conflicting != previousConflict
+                || (!outcome.equals(previousStatus) && !"Synced.".equals(outcome));
+        if (shouldRefreshUi || request.manual) {
+            app.afterUnlock(() -> {
+                if (shouldRefreshUi) app.driveSyncRefreshed(updated);
+                if (request.manual) app.notice(outcome);
+            });
+        }
+
         boolean pending = queued;
         queued = false;
         if (retry || pending) changed();
-        if (request.mode != DriveSync.Mode.SYNC && config() != null) {
+        if (active && signedIn()) {
             handler.removeCallbacks(poll);
             handler.postDelayed(poll, POLL_MILLIS);
         }
@@ -226,33 +282,36 @@ final class DriveSyncUi {
     private void resolve() {
         app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Resolve conflicting edits")
                 .setMessage("Choose which saved values to keep where phones changed the same field. Changes to other fields are merged.")
-                .setPositiveButton("Keep newer values", (dialog, which) -> sync(true, SyncMerge.Preference.LATER))
-                .setNeutralButton("Keep earlier values", (dialog, which) -> sync(true, SyncMerge.Preference.EARLIER))
+                .setPositiveButton("Keep newer values", (dialog, which) -> sync(true, SyncMerge.Preference.LATER, true))
+                .setNeutralButton("Keep earlier values", (dialog, which) -> sync(true, SyncMerge.Preference.EARLIER, true))
                 .setNegativeButton("Cancel", null));
     }
 
-    void signOut() { disconnect(true); }
+    void signOut() { disconnect(); }
 
-    private void disconnect(boolean signOut) {
+    private void disconnect() {
         if (working != null) {
             app.notice("Wait for the current sync to finish.");
             return;
         }
-        String title = signOut ? "Sign out of Google on this phone?" : "Disconnect this phone?";
-        String message = config() == null ? "This phone will keep its local records."
-                : "This phone will stop syncing and keep a local copy. Other phones can continue to sync.";
-        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle(title).setMessage(message)
-                .setNegativeButton("Cancel", null).setPositiveButton(signOut ? "Sign out" : "Disconnect", (dialog, which) -> {
+        String message = "This device will stop syncing and keep a local copy of your records. Other signed-in devices will continue to sync.";
+        app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Sign out of Google on this phone?")
+                .setMessage(message)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Sign out", (dialog, which) -> {
                     try {
+                        tokenAccount = "";
+                        cachedToken = "";
                         conflict = false;
                         status = "";
+                        stopped();
+                        handler.removeCallbacks(automatic);
                         app.mutate(root -> {
                             root.remove("driveSync");
-                            if (signOut) root.remove(GoogleAccount.FIELD);
+                            root.remove(GoogleAccount.FIELD);
                         });
-                        stopped();
                     } catch (Exception error) {
-                        app.notice(signOut ? "Could not sign out." : "Could not disconnect this phone.");
+                        app.notice("Could not sign out.");
                     }
                 }));
     }
