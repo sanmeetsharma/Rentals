@@ -5,7 +5,9 @@ import static com.sanmeetsharma.rentals.MainActivity.*;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -18,6 +20,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
 import android.os.ProxyFileDescriptorCallback;
+import android.os.SystemClock;
 import android.os.storage.StorageManager;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
@@ -37,12 +40,25 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 final class Library {
     private static final int ATTACH = 311;
     private static final int BACKUP = 312;
     private static final int RESTORE = 313;
     private static final int SECRET = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+    private static final long UPDATE_CHECK_INTERVAL_MS = 60_000L;
+    private static final ExecutorService UPDATE_IO = Executors.newSingleThreadExecutor();
+
+    private static long lastUpdateCheckElapsed = -1L;
+    private static boolean checkingUpdate;
+    private static boolean downloadingUpdate;
+    private static boolean updateDialogVisible;
+    private static Updates.Release availableRelease;
+    private static String dismissedVersion = "";
+    private static String updateNote = "Checks automatically on launch";
+
     private final MainActivity app;
 
     private AttachmentTarget destination;
@@ -89,7 +105,14 @@ final class Library {
         app.card("Tenant reminders", "Open a prefilled SMS or WhatsApp message from an unpaid rent entry.", "", null);
 
         app.section("App updates", "", null);
-        app.card("Check for update", "Installed version " + BuildConfig.VERSION_NAME, "›", this::checkUpdate);
+        Updates.Release available = availableUpdate();
+        if (available != null) {
+            app.card("Update available · " + available.version(),
+                    "Installed version " + BuildConfig.VERSION_NAME + " · Tap to download and install",
+                    "›", () -> promptUpdate(available));
+        } else {
+            app.card("Version " + BuildConfig.VERSION_NAME, updateNote, "", null);
+        }
     }
 
     private void reminders(boolean enabled) {
@@ -112,50 +135,118 @@ final class Library {
         }
     }
 
-    private void checkUpdate() {
-        if (app.busy) {
-            app.notice("Please wait for the current operation.");
+    Updates.Release availableUpdate() {
+        return availableRelease != null && Updates.isNewerVersion(availableRelease.version(), BuildConfig.VERSION_NAME)
+                ? availableRelease : null;
+    }
+
+    void autoCheckUpdate() {
+        long now = SystemClock.elapsedRealtime();
+        if (checkingUpdate || downloadingUpdate) return;
+        Updates.Release pending = availableUpdate();
+        if (lastUpdateCheckElapsed >= 0 && now - lastUpdateCheckElapsed < UPDATE_CHECK_INTERVAL_MS) {
+            if (pending != null && !pending.version().equals(dismissedVersion) && !updateDialogVisible) {
+                promptUpdate(pending);
+            }
             return;
         }
-        app.busy = true;
-        app.notice("Checking GitHub for an update.");
-        IO.submit(() -> {
+        lastUpdateCheckElapsed = now;
+        checkingUpdate = true;
+        updateNote = "Checking automatically…";
+        SharedPreferences prefs = app.getSharedPreferences("updates", Context.MODE_PRIVATE);
+        String cachedEtag = prefs.getString("etag", "");
+        String cachedTag = prefs.getString("tag", "");
+        long cachedId = prefs.getLong("assetId", 0);
+        String cachedDigest = prefs.getString("digest", "");
+        long cachedSize = prefs.getLong("size", 0);
+        String cachedUrl = prefs.getString("downloadUrl", "");
+        String ifNoneMatch = (!cachedTag.isEmpty() && !cachedDigest.isEmpty() && cachedSize > 0) ? cachedEtag : "";
+
+        UPDATE_IO.submit(() -> {
             try {
-                Updates.Release release = Updates.latest();
-                if (release.version().equals("v" + BuildConfig.VERSION_NAME) || release.version().equals(BuildConfig.VERSION_NAME)) {
-                    finishUpdate(() -> app.notice("Rentals is up to date."));
+                Updates.CheckResult result = Updates.checkLatest(ifNoneMatch);
+                Updates.Release candidate;
+                if (result.modified()) {
+                    candidate = result.release();
+                    prefs.edit()
+                            .putString("etag", result.etag())
+                            .putString("tag", candidate.version())
+                            .putLong("assetId", candidate.id())
+                            .putString("digest", candidate.digest())
+                            .putLong("size", candidate.size())
+                            .putString("downloadUrl", candidate.downloadUrl())
+                            .apply();
                 } else {
-                    finishUpdate(() -> app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Update available")
-                            .setMessage("Download and verify Rentals " + release.version() + "?")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Download", (d, w) -> downloadUpdate(release))));
+                    candidate = new Updates.Release(cachedId, cachedTag, cachedDigest, cachedSize, cachedUrl);
                 }
-            } catch (Exception error) {
-                finishUpdate(() -> app.notice(error instanceof java.io.IOException && error.getMessage() != null
-                        ? error.getMessage()
-                        : "Could not read the release."));
+                app.runOnUiThread(() -> {
+                    checkingUpdate = false;
+                    if (Updates.isNewerVersion(candidate.version(), BuildConfig.VERSION_NAME)) {
+                        availableRelease = candidate;
+                        updateNote = "Rentals " + candidate.version() + " ready to install";
+                        app.afterUnlock(() -> {
+                            if (app.tab == 0 || app.tab == 3) app.refresh();
+                            if (!candidate.version().equals(dismissedVersion) && !downloadingUpdate && !updateDialogVisible) {
+                                promptUpdate(candidate);
+                            }
+                        });
+                    } else {
+                        availableRelease = null;
+                        updateNote = "Up to date · checks automatically on launch";
+                        app.afterUnlock(() -> {
+                            if (app.tab == 3) app.refresh();
+                        });
+                    }
+                });
+            } catch (Exception ignored) {
+                app.runOnUiThread(() -> {
+                    checkingUpdate = false;
+                    updateNote = "Checks automatically on launch";
+                });
             }
         });
     }
 
+    void promptUpdate(Updates.Release release) {
+        if (updateDialogVisible || downloadingUpdate) return;
+        updateDialogVisible = true;
+        AlertDialog dialog = new AlertDialog.Builder(app).setTitle("Update available")
+                .setMessage("Rentals " + release.version() + " is available (installed " + BuildConfig.VERSION_NAME
+                        + "). Download and verify now?")
+                .setNegativeButton("Later", (d, w) -> dismissedVersion = release.version())
+                .setPositiveButton("Download", (d, w) -> {
+                    dismissedVersion = "";
+                    downloadUpdate(release);
+                }).create();
+        dialog.setOnCancelListener(d -> dismissedVersion = release.version());
+        dialog.setOnDismissListener(d -> updateDialogVisible = false);
+        app.showPrivateDialog(dialog);
+    }
+
     private void downloadUpdate(Updates.Release release) {
-        if (app.busy) return;
-        app.busy = true;
-        app.notice("Downloading and verifying the update.");
-        IO.submit(() -> {
+        if (downloadingUpdate) return;
+        downloadingUpdate = true;
+        app.notice("Downloading and verifying Rentals " + release.version() + ".");
+        UPDATE_IO.submit(() -> {
             try {
                 File apk = Updates.download(app, release);
-                finishUpdate(() -> {
-                    install = apk;
-                    if (app.getPackageManager().canRequestPackageInstalls()) offerInstall();
-                    else app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Allow Rentals to install updates")
-                            .setMessage("Android needs to allow installs from Rentals. Confirm the update in the Android package installer.")
-                            .setNegativeButton("Later", null).setPositiveButton("Open settings", (d, w) ->
-                                    app.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                                            Uri.parse("package:" + app.getPackageName())), REQUEST_INSTALL)));
+                app.runOnUiThread(() -> {
+                    downloadingUpdate = false;
+                    app.afterUnlock(() -> {
+                        install = apk;
+                        if (app.getPackageManager().canRequestPackageInstalls()) offerInstall();
+                        else app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Allow Rentals to install updates")
+                                .setMessage("Android needs to allow installs from Rentals. Confirm the update in the Android package installer.")
+                                .setNegativeButton("Later", null).setPositiveButton("Open settings", (d, w) ->
+                                        app.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                                Uri.parse("package:" + app.getPackageName())), REQUEST_INSTALL)));
+                    });
                 });
             } catch (Exception error) {
-                finishUpdate(() -> app.notice("Could not verify a newer APK signed with this app’s key."));
+                app.runOnUiThread(() -> {
+                    downloadingUpdate = false;
+                    app.afterUnlock(() -> app.notice("Could not verify a newer APK signed with this app’s key."));
+                });
             }
         });
     }

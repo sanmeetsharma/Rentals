@@ -33,29 +33,34 @@ final class Updates {
     private static final int MAX_APK = 100 * 1024 * 1024;
 
     record Release(long id, String version, String digest, long size, String downloadUrl) {}
+    record CheckResult(Release release, String etag, boolean modified) {}
 
     private Updates() {}
 
-    static Release latest() throws Exception {
+    static CheckResult checkLatest(String knownEtag) throws Exception {
         HttpsURLConnection connection = connect(new URL(API + "/releases/latest"), "application/vnd.github+json");
+        if (knownEtag != null && !knownEtag.isEmpty()) {
+            connection.setRequestProperty("If-None-Match", knownEtag);
+        }
         try {
             int status = connection.getResponseCode();
-            if (status == 404) {
-                throw new IOException("No public release found yet.");
-            }
+            if (status == 304) return new CheckResult(null, knownEtag, false);
+            if (status == 404) throw new IOException("No public release found yet.");
             if (status == 403 || status == 429) {
                 throw new IOException("GitHub temporarily limited update checks. Try again shortly.");
             }
             if (status != 200) throw new IOException("GitHub returned HTTP " + status + ".");
+            String etag = connection.getHeaderField("ETag");
             try (InputStream input = connection.getInputStream()) {
                 JSONObject data = new JSONObject(new String(Vault.limited(input, 1024 * 1024), StandardCharsets.UTF_8));
                 JSONArray assets = data.getJSONArray("assets");
                 for (int i = 0; i < assets.length(); i++) {
                     JSONObject asset = assets.getJSONObject(i);
                     if ("Rentals.apk".equals(asset.optString("name"))) {
-                        return new Release(asset.getLong("id"), data.getString("tag_name"),
+                        Release release = new Release(asset.getLong("id"), data.getString("tag_name"),
                                 asset.optString("digest"), asset.getLong("size"),
                                 asset.optString("browser_download_url"));
+                        return new CheckResult(release, etag == null ? "" : etag, true);
                     }
                 }
                 throw new IOException("The latest release has no Rentals.apk.");
@@ -63,6 +68,43 @@ final class Updates {
         } finally {
             connection.disconnect();
         }
+    }
+
+    static boolean isNewerVersion(String remoteVersion, String currentVersion) {
+        if (remoteVersion == null || remoteVersion.isBlank()) return false;
+        String remote = stripPrefix(remoteVersion.trim());
+        String current = stripPrefix(currentVersion == null ? "" : currentVersion.trim());
+        if (remote.equals(current)) return false;
+        int[] a = parseVersionParts(remote);
+        int[] b = parseVersionParts(current);
+        if (a != null && b != null) {
+            int len = Math.max(a.length, b.length);
+            for (int i = 0; i < len; i++) {
+                int x = i < a.length ? a[i] : 0;
+                int y = i < b.length ? b[i] : 0;
+                if (x != y) return x > y;
+            }
+            return false;
+        }
+        return !remote.equalsIgnoreCase(current);
+    }
+
+    private static String stripPrefix(String version) {
+        return version.startsWith("v") || version.startsWith("V") ? version.substring(1) : version;
+    }
+
+    private static int[] parseVersionParts(String version) {
+        if (!version.matches("[0-9]+(\\.[0-9]+)*")) return null;
+        String[] parts = version.split("\\.");
+        int[] values = new int[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            try {
+                values[i] = Integer.parseInt(parts[i]);
+            } catch (NumberFormatException error) {
+                return null;
+            }
+        }
+        return values;
     }
 
     static File download(Context context, Release release) throws Exception {

@@ -103,6 +103,7 @@ public final class MainActivity extends SecureActivity {
     @Override void contentForegrounded() {
         if (state != null) rental.electricity.refresh("");
         driveSync.foreground();
+        library.autoCheckUpdate();
     }
 
     @Override protected void onStop() {
@@ -517,6 +518,13 @@ public final class MainActivity extends SecureActivity {
             ui.gap(body, 13);
             card("Sync needs attention", "Conflicting offline edits found. Tap to resolve in Settings.",
                     "›", () -> selectTab(3));
+        }
+        Updates.Release availableUpdate = library.availableUpdate();
+        if (availableUpdate != null) {
+            ui.gap(body, 13);
+            card("Update available · " + availableUpdate.version(),
+                    "Tap to download and verify Rentals " + availableUpdate.version() + ".",
+                    "›", () -> library.promptUpdate(availableUpdate));
         }
         section("Properties", "View all", () -> selectTab(1));
         if (properties.isEmpty()) {

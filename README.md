@@ -31,7 +31,7 @@ To enable Google sign-in and Drive sync for a signed build, enable **Google Driv
 
 ## App updates
 
-Tap **Settings → Check for update** to check the public `sanmeetsharma/Rentals` GitHub releases without any token. Rentals verifies the release asset SHA-256 checksum, package ID, signing certificate and Android version code before handing installation over to Android.
+When you open Rentals, it automatically checks the public `sanmeetsharma/Rentals` GitHub releases without any token and notifies you as soon as a newer version is available. Rentals verifies the release asset SHA-256 checksum, package ID, signing certificate and Android version code before handing installation over to Android.
 
 ## Publish a release
 
