@@ -49,26 +49,28 @@ final class DriveSyncUi {
     }
 
     void settings() {
-        app.section("Google sync", "", null);
+        app.section("Google account", "", null);
         String email = accountEmail();
         if (email.isEmpty()) {
             app.card("Sync with your Google account",
-                    "Sign in on any device to keep properties, rent, bills and attachments synced in real time.",
+                    "Sign in to back up and automatically sync properties, rent, bills and files across your devices.",
                     "", null);
             app.action("Sign in with Google", () -> app.googleAccount().requireAccount(null));
-        } else {
-            JSONObject config = config();
-            String checked = config == null ? "" : config.optString("checked");
-            String description = email + "\n" + (checked.isEmpty()
-                    ? "Real-time sync active"
-                    : "Real-time sync · Last synced " + CHECKED.format(Instant.parse(checked)));
-            app.card("Signed in with Google", description, "", null, "Sync now",
-                    () -> sync(true, SyncMerge.Preference.ASK, true));
-            if (conflict) app.action("Resolve conflicting edits", this::resolve);
-            app.card("Sign out", "Keep your local records on this phone and stop syncing.", "›", this::signOut);
+            String signInError = app.googleAccount().lastError();
+            if (!signInError.isEmpty()) app.info(signInError);
+            return;
         }
-        String note = working != null && showSyncing ? "Syncing…" : status;
-        app.info(note);
+        JSONObject config = config();
+        String checked = config == null ? "" : config.optString("checked");
+        String description = working != null && showSyncing ? "Syncing automatically…"
+                : checked.isEmpty() ? "Signed in · Auto-sync active"
+                : "Signed in · Auto-sync active · Last synced " + CHECKED.format(Instant.parse(checked));
+        Runnable retryIfNeeded = !status.isEmpty() && !"Synced.".equals(status)
+                ? () -> sync(true, SyncMerge.Preference.ASK, true)
+                : null;
+        app.card(email, description, "", retryIfNeeded, "Sign out", this::signOut);
+        if (conflict) app.action("Resolve conflicting edits", this::resolve);
+        if (!status.isEmpty() && !"Synced.".equals(status)) app.info(status);
     }
 
     boolean hasConflict() { return conflict; }
@@ -172,8 +174,8 @@ final class DriveSyncUi {
                 .addOnSuccessListener(result -> app.afterUnlock(() -> authorized(request, result, true)))
                 .addOnFailureListener(error -> {
                     String message = fallbackRetry
-                            ? "Google Drive access expired. Tap Sync now to reconnect."
-                            : "Google Drive authorization is unavailable. Check that this build’s signing certificate is registered.";
+                            ? "Google Drive access expired. Tap above or sign in again to reconnect."
+                            : "Google Drive authorization is unavailable. Check the app’s Android OAuth setup.";
                     if (app.isFinishing() || app.isDestroyed()) return;
                     if (app.canAccess()) finish(request, false, message, false, false);
                     else app.afterUnlock(() -> finish(request, false, message, false, false));
@@ -184,7 +186,7 @@ final class DriveSyncUi {
         if (working != request) return;
         if (result.hasResolution()) {
             if (!request.manual || result.getPendingIntent() == null || !app.canAccess()) {
-                finish(request, false, "Tap Sync now to reconnect Google Drive.", false, false);
+                finish(request, false, "Tap your Google account card to approve Drive auto-sync.", false, false);
                 return;
             }
             try {
@@ -235,14 +237,14 @@ final class DriveSyncUi {
                         if (app.canAccess()) {
                             requestToken(request, true);
                         } else {
-                            finish(request, false, "Google Drive access expired. Tap Sync now to reconnect.", false, false);
+                            finish(request, false, "Google Drive access expired. Tap above or reopen Rentals to reconnect.", false, false);
                         }
                     });
                     return;
                 }
-                message = "Google Drive access expired. Tap Sync now to reconnect.";
+                message = "Google Drive access expired. Tap above or sign in again to reconnect.";
             } catch (Exception error) {
-                message = "Google sync could not finish. Check your connection and try Sync now.";
+                message = "Waiting for connection to finish Google auto-sync.";
             }
             boolean recordsUpdated = updated;
             boolean hasConflict = conflicting;

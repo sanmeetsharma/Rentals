@@ -2,12 +2,19 @@ package com.sanmeetsharma.rentals;
 
 import android.accounts.Account;
 import android.accounts.AccountManager;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.os.Bundle;
 
 import com.google.android.gms.auth.api.identity.AuthorizationRequest;
 import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
+import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.common.api.Scope;
 
 import org.json.JSONObject;
@@ -34,6 +41,7 @@ final class GoogleAccountUi {
     private boolean choosing;
     private boolean consentPending;
     private String authorizing = "";
+    private String lastError = "";
     private Consumer<String> onSignIn;
 
     GoogleAccountUi(MainActivity app, Bundle saved) {
@@ -50,6 +58,8 @@ final class GoogleAccountUi {
         if (consentPending) out.putString("googleIdentityConsent", authorizing);
     }
 
+    String lastError() { return lastError; }
+
     void requireAccount(Consumer<String> callback) {
         String email = email();
         if (!email.isEmpty()) {
@@ -57,9 +67,10 @@ final class GoogleAccountUi {
             return;
         }
         if (choosing || !authorizing.isEmpty()) {
-            app.notice("Google sign-in is already open.");
+            app.notice("Google sign-in is already in progress.");
             return;
         }
+        lastError = "";
         onSignIn = callback;
         choosing = true;
         Intent chooser = AccountManager.newChooseAccountIntent(null, null, new String[]{GOOGLE},
@@ -67,8 +78,9 @@ final class GoogleAccountUi {
         try {
             app.startActivityForResult(chooser, PICK_ACCOUNT);
         } catch (RuntimeException error) {
-            clear();
-            app.notice("The Google account picker is unavailable on this device.");
+            choosing = false;
+            onSignIn = null;
+            showError("Google account picker is unavailable on this device.", false);
         }
     }
 
@@ -76,10 +88,17 @@ final class GoogleAccountUi {
         if (request == PICK_ACCOUNT) {
             if (!choosing) return true;
             choosing = false;
-            String account = result == MainActivity.RESULT_OK && data != null
-                    ? data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) : null;
-            if (account == null || account.trim().isEmpty()) clear();
-            else authorize(account);
+            if (result != MainActivity.RESULT_OK) {
+                clear();
+                return true;
+            }
+            String account = data == null ? null : data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME);
+            if (account == null || account.trim().isEmpty()) {
+                clear();
+                showError("Android did not return a Google account.", false);
+            } else {
+                authorize(account);
+            }
             return true;
         }
         if (request == IDENTITY_CONSENT) {
@@ -87,12 +106,14 @@ final class GoogleAccountUi {
             if (authorizing.isEmpty()) return true;
             if (result != MainActivity.RESULT_OK || data == null) {
                 clear();
+                lastError = "Google sign-in was cancelled.";
+                if (app.canAccess()) app.refresh();
                 return true;
             }
             try {
                 authorized(authorizing, Identity.getAuthorizationClient(app).getAuthorizationResultFromIntent(data));
             } catch (Exception error) {
-                failed("Google sign-in could not finish. Check the app’s Android OAuth setup.");
+                handleAuthException(error);
             }
             return true;
         }
@@ -111,10 +132,10 @@ final class GoogleAccountUi {
         try {
             Identity.getAuthorizationClient(app).authorize(request)
                     .addOnSuccessListener(result -> app.afterUnlock(() -> authorized(account, result)))
-                    .addOnFailureListener(error -> app.afterUnlock(() ->
-                            failed("Google sign-in is unavailable. Check the app’s Android OAuth setup.")));
+                    .addOnFailureListener(error -> app.afterUnlock(() -> handleAuthException(error)));
         } catch (RuntimeException error) {
-            failed("Google sign-in is unavailable on this device.");
+            clear();
+            showError("Google sign-in is unavailable on this device.", false);
         }
     }
 
@@ -125,29 +146,55 @@ final class GoogleAccountUi {
                 consentPending = true;
                 app.startIntentSenderForResult(result.getPendingIntent().getIntentSender(), IDENTITY_CONSENT, null, 0, 0, 0);
             } catch (Exception error) {
-                failed("Could not open the Google sign-in screen.");
+                clear();
+                showError("Could not open the Google permission screen.", false);
             }
             return;
         }
         String token = result.getAccessToken();
         if (token == null || token.isEmpty()) {
-            failed("Google did not grant access to the account and Drive sync.");
+            clear();
+            showError("Google did not grant access to your account and Drive sync.", true);
             return;
         }
         IO.execute(() -> {
             try {
                 String email = GoogleAccount.verify(token, account);
                 app.runOnUiThread(() -> app.afterUnlock(() -> complete(account, email, token)));
-            } catch (Exception ignored) {
-                app.runOnUiThread(() -> app.afterUnlock(() -> failed("Could not verify your Google account. Try signing in again.")));
+            } catch (Exception error) {
+                String reason = error.getMessage();
+                app.runOnUiThread(() -> app.afterUnlock(() -> {
+                    clear();
+                    showError(reason == null || reason.isEmpty()
+                            ? "Could not verify your Google account. Check your connection and try again."
+                            : reason, false);
+                }));
             }
         });
+    }
+
+    private void handleAuthException(Throwable error) {
+        clear();
+        if (error instanceof ApiException api) {
+            int code = api.getStatusCode();
+            if (code == 7 || code == 15) {
+                showError("Could not reach Google (code " + code + "). Check your internet connection and try again.", false);
+                return;
+            }
+            showError("Google OAuth failed (code " + code + "). Register this app in Google Cloud Console to enable Sign in with Google.", true);
+            return;
+        }
+        String message = error.getMessage();
+        showError(message == null || message.isEmpty()
+                ? "Google sign-in failed. Check this app's Google Cloud OAuth setup."
+                : message, true);
     }
 
     private void complete(String account, String email, String token) {
         if (!account.equals(authorizing)) return;
         Consumer<String> callback = onSignIn;
         clear();
+        lastError = "";
         try {
             app.mutate(root -> {
                 JSONObject drive = root.optJSONObject("driveSync");
@@ -159,15 +206,54 @@ final class GoogleAccountUi {
             app.driveSync().onSignedIn(email, token);
             if (callback != null) callback.accept(email);
         } catch (IllegalArgumentException error) {
-            app.notice(error.getMessage());
+            showError(error.getMessage(), false);
         } catch (Exception error) {
-            app.notice("Could not save your Google sign-in.");
+            showError("Could not save your Google sign-in.", false);
         }
     }
 
-    private void failed(String message) {
-        clear();
-        app.notice(message);
+    private void showError(String message, boolean includeOAuthSetup) {
+        lastError = message;
+        if (app.canAccess()) app.refresh();
+        if (!includeOAuthSetup) {
+            app.showPrivateDialog(new AlertDialog.Builder(app)
+                    .setTitle("Google sign-in failed")
+                    .setMessage(message)
+                    .setPositiveButton("OK", null));
+            return;
+        }
+        String sha1 = signingSha1();
+        String details = message
+                + "\n\n1. Enable Google Drive API in your Google Cloud project and configure the OAuth consent screen (add your Gmail under Test users if in Testing)."
+                + "\n2. Create an Android OAuth client for package:\n" + app.getPackageName()
+                + (sha1.isEmpty() ? "" : "\n3. Certificate SHA-1:\n" + sha1);
+        AlertDialog.Builder dialog = new AlertDialog.Builder(app)
+                .setTitle("Google Cloud setup needed")
+                .setMessage(details)
+                .setNegativeButton("Close", null);
+        if (!sha1.isEmpty()) {
+            dialog.setPositiveButton("Copy SHA-1", (d, w) -> {
+                ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Rentals SHA-1", sha1));
+                    app.notice("SHA-1 copied.");
+                }
+            });
+        }
+        app.showPrivateDialog(dialog);
+    }
+
+    private String signingSha1() {
+        try {
+            PackageInfo info = app.getPackageManager().getPackageInfo(
+                    app.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+            if (info.signingInfo == null) return "";
+            Signature[] signers = info.signingInfo.getApkContentsSigners();
+            if (signers == null || signers.length == 0) return "";
+            return GoogleAccount.sha1Fingerprint(signers[0].toByteArray());
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     private void clear() {

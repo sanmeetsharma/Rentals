@@ -25,9 +25,9 @@ Records and attachments are stored locally on the device (`Android` cloud backup
 
 ## Google sync
 
-Use **Sign in with Google** (on **Overview** or in **Settings**) to connect your Google account. Signing in automatically syncs records and attachments through Rentals’ private Google Drive app-data folder with no passphrase required—synchronizing immediately when you make changes and polling every few seconds while the app is open. Independent offline edits merge cleanly; if the same field changed on two devices, Settings asks which saved value to keep.
+Use **Sign in with Google** (on **Overview** or in **Settings**) to connect your Google account. Once signed in, **Settings** displays the active Google account email with **Sign out** and syncs records and attachments automatically with Google Drive’s private app-data folder whenever the app opens, after local edits, and every few seconds while open—with no separate sync button or passphrase. Independent offline edits merge cleanly; if the same field changed on two devices, Settings asks which saved value to keep.
 
-To enable Google sign-in and Drive sync for a signed build, enable **Google Drive API** and configure the Google Auth consent screen in your Google Cloud project. Create an **Android OAuth client** for package `com.sanmeetsharma.rentals` and the SHA-1 of the certificate signing that build. For a consent screen in Testing, add the Google account you will use as a test user. Register the debug certificate separately if testing with a debug build.
+To enable Google sign-in and Drive sync for a signed build, enable **Google Drive API** and configure the Google Auth consent screen in your Google Cloud project. Create an **Android OAuth client** for package `com.sanmeetsharma.rentals` and the SHA-1 of the certificate signing that build (if sign-in fails with a Google OAuth error, Rentals displays the error code and a **Copy SHA-1** button). For a consent screen in Testing, add the Google account you will use as a test user. Register the debug certificate separately if testing with a debug build.
 
 ## App updates
 

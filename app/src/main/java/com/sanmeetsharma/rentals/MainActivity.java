@@ -510,8 +510,10 @@ public final class MainActivity extends SecureActivity {
         body.addView(stats);
         if (state.optString(GoogleAccount.FIELD).isEmpty()) {
             ui.gap(body, 13);
+            String signInError = googleAccount.lastError();
             card("Sign in with Google",
-                    properties.isEmpty() ? "Restore your records and sync seamlessly across devices."
+                    !signInError.isEmpty() ? signInError
+                            : properties.isEmpty() ? "Restore your records and sync seamlessly across devices."
                             : "Sync properties, rent, bills and files seamlessly across devices.",
                     "›", () -> googleAccount.requireAccount(null));
         } else if (driveSync.hasConflict()) {

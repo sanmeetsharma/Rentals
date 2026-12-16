@@ -6,6 +6,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Locale;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -24,7 +27,8 @@ final class GoogleAccount {
         connection.setRequestProperty("Authorization", "Bearer " + token);
         connection.setRequestProperty("Accept", "application/json");
         try {
-            if (connection.getResponseCode() != 200) throw new IOException("Google account verification failed.");
+            int status = connection.getResponseCode();
+            if (status != 200) throw new IOException("Google account verification failed (HTTP " + status + ").");
             try (InputStream input = connection.getInputStream()) {
                 JSONObject user = new JSONObject(new String(Vault.limited(input, 64 * 1024), StandardCharsets.UTF_8));
                 return verifiedEmail(user, selected);
@@ -41,5 +45,15 @@ final class GoogleAccount {
             throw new IOException("Google did not verify the selected account.");
         }
         return email;
+    }
+
+    static String sha1Fingerprint(byte[] certificateBytes) throws NoSuchAlgorithmException {
+        byte[] digest = MessageDigest.getInstance("SHA-1").digest(certificateBytes);
+        StringBuilder hex = new StringBuilder();
+        for (int i = 0; i < digest.length; i++) {
+            if (i > 0) hex.append(':');
+            hex.append(String.format(Locale.ROOT, "%02X", digest[i] & 0xff));
+        }
+        return hex.toString();
     }
 }
