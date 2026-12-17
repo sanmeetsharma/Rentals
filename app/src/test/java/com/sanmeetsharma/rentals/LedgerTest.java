@@ -86,10 +86,12 @@ public class LedgerTest {
         Ledger.create(tenant, "rates").put("month", "2026-01").put("amount", 900_000);
         Ledger.create(tenant, "rates").put("month", "2026-03").put("amount", 950_000);
         Ledger.create(tenant, "payments").put("month", "2026-02").put("amount", 250_000);
+        Ledger.Charge january = Ledger.charge(null, null, tenant, YearMonth.of(2026, 1));
         Ledger.Charge february = Ledger.charge(null, null, tenant, YearMonth.of(2026, 2));
         Ledger.Charge march = Ledger.charge(null, null, tenant, YearMonth.of(2026, 3));
-        assertEquals(LocalDate.of(2026, 2, 28), february.due());
+        assertEquals(LocalDate.of(2026, 2, 28), january.due());
         assertEquals(650_000, february.balance());
+        assertEquals(LocalDate.of(2026, 3, 12), february.due());
         assertEquals(LocalDate.of(2026, 3, 12), march.due());
         assertEquals(950_000, march.balance());
         assertNull(Ledger.charge(null, null, tenant, YearMonth.of(2026, 4)));
@@ -125,7 +127,7 @@ public class LedgerTest {
         LocalDate today = LocalDate.of(2026, 2, 20);
         JSONObject payment = Ledger.recordPayment(tenant, today, YearMonth.of(2026, 3), 150_000, "", today);
 
-        assertEquals(200_000, Ledger.outstanding(tenant, today));
+        assertEquals(100_000, Ledger.outstanding(tenant, today));
         assertEquals(100_000, Ledger.charge(null, null, tenant, YearMonth.of(2026, 3)).paid());
         assertEquals(50_000, Ledger.credit(payment));
         assertThrows(IllegalArgumentException.class,
@@ -139,8 +141,8 @@ public class LedgerTest {
     }
 
     @Test public void dueBasisCoversDueMonthsAndKeepsExcessAsUnallocatedCredit() throws Exception {
-        JSONObject tenant = new JSONObject().put("start", "2026-10-01").put("dueDay", 5);
-        Ledger.create(tenant, "rates").put("month", "2026-10").put("amount", 100_000);
+        JSONObject tenant = new JSONObject().put("start", "2026-09-01").put("dueDay", 5);
+        Ledger.create(tenant, "rates").put("month", "2026-09").put("amount", 100_000);
         LocalDate received = LocalDate.of(2026, 12, 15);
         JSONObject receipt = Ledger.recordPayment(tenant, received, null, 350_000, "Cash",
                 received, Ledger.PaymentBasis.DUE);
@@ -149,7 +151,7 @@ public class LedgerTest {
         assertEquals(3, Ledger.allocations(receipt).size());
         assertEquals(0, Ledger.outstanding(tenant, received));
         assertEquals(0, Ledger.advanceReceived(tenant, received));
-        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2027, 1)).paid());
+        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2026, 12)).paid());
         assertEquals(50_000, Ledger.credit(receipt));
     }
 
@@ -161,10 +163,10 @@ public class LedgerTest {
                 received, Ledger.PaymentBasis.ADVANCE);
 
         assertEquals("ADVANCE", receipt.getString("basis"));
-        assertEquals(300_000, Ledger.outstanding(tenant, received));
-        assertEquals(150_000, Ledger.advanceReceived(tenant, received));
-        assertEquals(100_000, Ledger.charge(null, null, tenant, YearMonth.of(2027, 1)).paid());
-        assertEquals(50_000, Ledger.charge(null, null, tenant, YearMonth.of(2027, 2)).paid());
+        assertEquals(200_000, Ledger.outstanding(tenant, received));
+        assertEquals(50_000, Ledger.advanceReceived(tenant, received));
+        assertEquals(100_000, Ledger.charge(null, null, tenant, YearMonth.of(2026, 12)).paid());
+        assertEquals(50_000, Ledger.charge(null, null, tenant, YearMonth.of(2027, 1)).paid());
     }
 
     @Test public void january2027SelectionRecordsAgainstJanuaryAndRejectsMismatchedBasisOrAlreadyPaidMonth() throws Exception {
@@ -191,25 +193,25 @@ public class LedgerTest {
     }
 
     @Test public void editingPaymentBasisOrDateRecalculatesAllocations() throws Exception {
-        JSONObject tenant = new JSONObject().put("start", "2026-11-01").put("dueDay", 10);
-        Ledger.create(tenant, "rates").put("month", "2026-11").put("amount", 100_000);
+        JSONObject tenant = new JSONObject().put("start", "2026-10-01").put("dueDay", 10);
+        Ledger.create(tenant, "rates").put("month", "2026-10").put("amount", 100_000);
         LocalDate today = LocalDate.of(2026, 12, 15);
         JSONObject receipt = Ledger.recordPayment(tenant, LocalDate.of(2026, 12, 5), null, 200_000, "",
                 today, Ledger.PaymentBasis.DUE);
 
         assertEquals(1, Ledger.allocations(receipt).size());
-        assertEquals("2026-11", Ledger.allocations(receipt).get(0).getString("month"));
+        assertEquals("2026-10", Ledger.allocations(receipt).get(0).getString("month"));
         assertEquals(100_000, Ledger.credit(receipt));
 
         Ledger.editPayment(tenant, receipt, today, null, 200_000, "", today, Ledger.PaymentBasis.DUE);
         assertEquals(2, Ledger.allocations(receipt).size());
-        assertEquals("2026-12", Ledger.allocations(receipt).get(1).getString("month"));
+        assertEquals("2026-11", Ledger.allocations(receipt).get(1).getString("month"));
         assertEquals(0, Ledger.credit(receipt));
 
         Ledger.editPayment(tenant, receipt, today, null, 200_000, "", today, Ledger.PaymentBasis.ADVANCE);
         assertEquals(200_000, Ledger.outstanding(tenant, today));
+        assertEquals(100_000, Ledger.charge(null, null, tenant, YearMonth.of(2026, 12)).paid());
         assertEquals(100_000, Ledger.charge(null, null, tenant, YearMonth.of(2027, 1)).paid());
-        assertEquals(100_000, Ledger.charge(null, null, tenant, YearMonth.of(2027, 2)).paid());
     }
 
     @Test public void advanceCollectionCycleSetsNextMonthsDueDateInCurrentMonth() throws Exception {
@@ -244,29 +246,48 @@ public class LedgerTest {
     }
 
     @Test public void quickMarkCurrentMonthReceivedBeforeAndOnDueDateMarksBalanceZero() throws Exception {
-        JSONObject tenant = new JSONObject().put("start", "2026-12-01").put("dueDay", 23).put("cycle", "DUE");
-        Ledger.create(tenant, "rates").put("month", "2026-12").put("amount", 450_000);
+        JSONObject tenant = new JSONObject().put("start", "2026-11-01").put("dueDay", 23).put("cycle", "DUE");
+        Ledger.create(tenant, "rates").put("month", "2026-11").put("amount", 450_000);
         LocalDate dec15 = LocalDate.of(2026, 12, 15);
-        Ledger.Charge beforeDue = Ledger.charge(null, null, tenant, YearMonth.of(2026, 12));
+        Ledger.Charge beforeDue = Ledger.charge(null, null, tenant, YearMonth.of(2026, 11));
         assertNotNull(beforeDue);
         assertEquals(450_000, beforeDue.balance());
         assertEquals(true, beforeDue.due().isAfter(dec15));
         Ledger.PaymentBasis basis = beforeDue.due().isAfter(dec15)
                 ? Ledger.PaymentBasis.ADVANCE : Ledger.PaymentBasis.DUE;
         Ledger.recordPayment(tenant, dec15, beforeDue.month(), beforeDue.balance(), "", dec15, basis);
-        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2026, 12)).balance());
+        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2026, 11)).balance());
         assertEquals(0, Ledger.outstanding(tenant, dec15));
 
-        Ledger.create(tenant, "rates").put("month", "2027-01").put("amount", 450_000);
         LocalDate jan23 = LocalDate.of(2027, 1, 23);
-        Ledger.Charge onDue = Ledger.charge(null, null, tenant, YearMonth.of(2027, 1));
+        Ledger.Charge onDue = Ledger.charge(null, null, tenant, YearMonth.of(2026, 12));
         assertNotNull(onDue);
         assertEquals(450_000, onDue.balance());
         assertEquals(false, onDue.due().isAfter(jan23));
         Ledger.PaymentBasis dueBasis = onDue.due().isAfter(jan23)
                 ? Ledger.PaymentBasis.ADVANCE : Ledger.PaymentBasis.DUE;
         Ledger.recordPayment(tenant, jan23, onDue.month(), onDue.balance(), "", jan23, dueBasis);
-        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2027, 1)).balance());
+        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2026, 12)).balance());
         assertEquals(0, Ledger.outstanding(tenant, jan23));
+    }
+
+    @Test public void dueBasisCollectsEachMonthAfterItEndsInFollowingMonth() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-11-10").put("dueDay", 10).put("cycle", "DUE");
+        Ledger.create(tenant, "rates").put("month", "2026-11").put("amount", 550_000);
+        Ledger.Charge nov = Ledger.charge(null, null, tenant, YearMonth.of(2026, 11));
+        Ledger.Charge dec = Ledger.charge(null, null, tenant, YearMonth.of(2026, 12));
+        assertNotNull(nov);
+        assertNotNull(dec);
+        assertEquals(LocalDate.of(2026, 12, 10), nov.due());
+        assertEquals(LocalDate.of(2027, 1, 10), dec.due());
+
+        LocalDate dec17 = LocalDate.of(2026, 12, 17);
+        JSONObject receipt = Ledger.recordPayment(tenant, dec17, YearMonth.of(2026, 11), 550_000, "",
+                dec17, Ledger.PaymentBasis.DUE);
+        assertEquals("2026-11", Ledger.allocations(receipt).get(0).getString("month"));
+        assertEquals(0, Ledger.outstanding(tenant, dec17));
+        assertEquals(550_000, Ledger.charge(null, null, tenant, YearMonth.of(2026, 12)).balance());
+        assertEquals(0, Ledger.outstanding(tenant, LocalDate.of(2027, 1, 9)));
+        assertEquals(550_000, Ledger.outstanding(tenant, LocalDate.of(2027, 1, 10)));
     }
 }

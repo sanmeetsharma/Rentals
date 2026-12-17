@@ -7,8 +7,10 @@ import android.graphics.Color;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.Spinner;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import org.json.JSONObject;
 
@@ -70,13 +72,13 @@ final class RentalScreens {
                 any = true;
             }
             if (!any) app.info("No rentals on this floor.");
-            app.body.addView(app.ui.button("Add rental here", false, () -> editUnit(null, id)));
+            app.body.addView(app.ui.button("Add rental here", false, () -> addRental(property, id)));
         }
         List<JSONObject> unassigned = units.stream()
                 .filter(unit -> Ledger.find(property, "floors", unit.optString("floor")) == null)
                 .collect(Collectors.toList());
         if (floors.isEmpty() || !unassigned.isEmpty()) {
-            app.section(floors.isEmpty() ? "Rentals" : "Unassigned rentals", "Add rental", () -> editUnit(null, ""));
+            app.section(floors.isEmpty() ? "Rentals" : "Unassigned rentals", "Add rental", () -> addRental(property, ""));
             if (unassigned.isEmpty()) app.info("No rentals yet.");
             for (JSONObject unit : unassigned) rentalCard(unit);
         }
@@ -85,21 +87,23 @@ final class RentalScreens {
     private void addTenant(JSONObject property) {
         List<JSONObject> units = Ledger.rows(property, "units");
         if (units.isEmpty()) {
-            app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Add a rental first")
-                    .setMessage("Choose a room or shop for this tenancy.")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Add rental", (d, w) -> editUnit(null, "")));
-        } else if (units.size() == 1) {
-            app.addTenantTo(units.get(0).optString("id"));
+            addRental(property, "");
         } else {
             LocalDate today = Ledger.today();
-            String[] choices = units.stream().map(unit -> {
+            String[] choices = new String[units.size() + 1];
+            choices[0] = "+ New tenant / room";
+            for (int i = 0; i < units.size(); i++) {
+                JSONObject unit = units.get(i);
                 JSONObject floor = Ledger.find(property, "floors", unit.optString("floor"));
                 JSONObject occupant = Ledger.displayedTenant(unit, today);
                 String status = occupant == null ? "Vacant" : scheduled(occupant, today) ? "Move-in scheduled" : "Occupied";
-                return unit.optString("name") + (floor == null ? "" : " · " + floor.optString("name")) + "\n" + status;
-            }).toArray(String[]::new);
-            app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Choose a rental")
-                    .setItems(choices, (d, which) -> app.addTenantTo(units.get(which).optString("id")))
+                choices[i + 1] = unit.optString("name") + (floor == null ? "" : " · " + floor.optString("name")) + "\n" + status;
+            }
+            app.showPrivateDialog(new AlertDialog.Builder(app).setTitle("Add tenant")
+                    .setItems(choices, (d, which) -> {
+                        if (which == 0) addRental(property, "");
+                        else app.addTenantTo(units.get(which - 1).optString("id"));
+                    })
                     .setNegativeButton("Cancel", null));
         }
     }
@@ -207,12 +211,128 @@ final class RentalScreens {
         app.info(unit.optString("notes"));
     }
 
+    private void addRental(JSONObject property, String floorId) {
+        MainActivity.Form form = app.new Form("Add tenant or rental");
+        Spinner occupancy = form.choices("Status", new String[]{"Occupied", "Vacant"}, "Occupied");
+        EditText name = form.field("Tenant or room name", "", TEXT);
+        Spinner types = form.choices("Rental type", TYPES, TYPES[0]);
+        LinearLayout roomsGroup = form.beginGroup();
+        EditText rooms = form.field("Rooms (for multi-room rentals)", "2", NUMBER);
+        form.endGroup();
+        List<JSONObject> floors = Ledger.rows(property, "floors");
+        String[] floorNames = new String[floors.size() + 1];
+        floorNames[0] = "Unassigned";
+        int selectedFloor = 0;
+        for (int i = 0; i < floors.size(); i++) {
+            JSONObject floor = floors.get(i);
+            floorNames[i + 1] = floor.optString("name");
+            if (floorId.equals(floor.optString("id"))) selectedFloor = i + 1;
+        }
+        Spinner floorChoice = form.choices("Floor", floorNames, "");
+        floorChoice.setSelection(selectedFloor);
+        EditText rent = form.field("Monthly rent (₹)", "", MONEY);
+        LinearLayout tenancyGroup = form.beginGroup();
+        EditText phone = form.field("Mobile with country code (optional)", "", PHONE);
+        LocalDate initialStart = Ledger.today();
+        CalendarField start = form.dateField("Move-in date", initialStart.toString(), false);
+        CalendarField end = form.dateField("Move-out date (optional)", "", true);
+        Spinner due = form.choices("Rent due day each month", DUE_DAYS, Integer.toString(initialStart.getDayOfMonth()));
+        Spinner cycle = form.choices("Rent collection cycle",
+                new String[]{Ledger.CollectionCycle.DUE.label, Ledger.CollectionCycle.ADVANCE.label},
+                Ledger.CollectionCycle.DUE.label);
+        EditText occupation = form.field("Occupation (optional)", "", TEXT);
+        EditText household = form.field("People in household", "1", NUMBER);
+        form.endGroup();
+        EditText consumer = form.field("HPSEBL consumer ID (optional)", "", NUMBER);
+        EditText notes = form.field("Notes", "", NOTES);
+
+        int[] syncedDueDay = {initialStart.getDayOfMonth()};
+        start.onChange(() -> {
+            if (due.getSelectedItemPosition() + 1 == syncedDueDay[0]) {
+                syncedDueDay[0] = start.date().getDayOfMonth();
+                due.setSelection(syncedDueDay[0] - 1);
+            }
+        });
+        Runnable syncVisibility = () -> {
+            boolean occupied = occupancy.getSelectedItemPosition() == 0;
+            tenancyGroup.setVisibility(occupied ? View.VISIBLE : View.GONE);
+            rent.setHint(occupied ? "Monthly rent (₹)" : "Asking rent (₹), optional");
+            boolean multiRoom = "Multi-room".equals(types.getSelectedItem().toString());
+            roomsGroup.setVisibility(multiRoom ? View.VISIBLE : View.GONE);
+        };
+        occupancy.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id) { syncVisibility.run(); }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
+        });
+        types.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id) { syncVisibility.run(); }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
+        });
+        syncVisibility.run();
+
+        form.show("Save", () -> {
+            boolean occupied = occupancy.getSelectedItemPosition() == 0;
+            String title = required(name, occupied ? "a tenant or room name" : "a room name");
+            String type = types.getSelectedItem().toString();
+            int count = "Multi-room".equals(type) ? integer(rooms, 2, 500, "a room count") : 1;
+            int floorIndex = floorChoice.getSelectedItemPosition();
+            String floor = floorIndex > 0 ? floors.get(floorIndex - 1).optString("id") : "";
+            String consumerId = value(consumer);
+            if (!consumerId.isEmpty() && !consumerId.matches("[0-9]{1,24}")) {
+                throw new IllegalArgumentException("Enter a valid numeric consumer ID.");
+            }
+            long monthlyRent = occupied || !value(rent).isEmpty() ? Ledger.paise(value(rent)) : 0;
+            String mobile = occupied ? phone(value(phone)) : "";
+            int people = occupied ? integer(household, 1, 500, "a household size") : 1;
+            LocalDate begin = occupied ? start.date() : null;
+            LocalDate finish = occupied ? end.date() : null;
+            int dueDay = Integer.parseInt(due.getSelectedItem().toString());
+            String cycleValue = Ledger.CollectionCycle.fromLabel(cycle.getSelectedItem().toString()).name();
+            String noteValue = value(notes);
+            String occupationValue = occupied ? value(occupation) : "";
+            String[] unitId = {""};
+
+            app.mutate(root -> {
+                JSONObject storedProperty = app.property(root);
+                if (!floor.isEmpty()) Ledger.require(storedProperty, "floors", floor);
+                JSONObject unit = Ledger.create(storedProperty, "units");
+                unit.put("name", title).put("type", type).put("rooms", count).put("floor", floor)
+                        .put("consumer", consumerId).put("notes", occupied ? "" : noteValue);
+                if (monthlyRent > 0) {
+                    unit.put("askingRent", monthlyRent).put("askingRentSet", Ledger.today().toString());
+                }
+                if (occupied) {
+                    Ledger.validateTenancy(unit, "", begin, finish);
+                    JSONObject tenant = Ledger.create(unit, "tenants");
+                    tenant.put("name", title).put("phone", mobile).put("occupation", occupationValue)
+                            .put("household", people).put("start", begin.toString())
+                            .put("end", finish == null ? "" : finish.toString()).put("dueDay", dueDay)
+                            .put("cycle", cycleValue).put("notes", noteValue);
+                    Ledger.create(tenant, "rates").put("month", YearMonth.from(begin).toString())
+                            .put("amount", monthlyRent).put("recorded", Ledger.today().toString());
+                }
+                unitId[0] = unit.optString("id");
+            });
+            app.unit(unitId[0]);
+            if (!consumerId.isEmpty()) electricity.refresh(consumerId);
+        });
+    }
+
     private void editUnit(JSONObject existing, String floorId) {
         MainActivity.Form form = app.new Form(existing == null ? "Add rental" : "Edit rental");
-        EditText name = form.field("Rental name or number", field(existing, "name"), TEXT);
+        EditText name = form.field("Name (room or tenant)", field(existing, "name"), TEXT);
         Spinner types = form.choices("Rental type", TYPES, field(existing, "type"));
+        LinearLayout roomsGroup = form.beginGroup();
         EditText rooms = form.field("Rooms (for multi-room rentals)", existing == null ? "2"
                 : Integer.toString(Math.max(2, existing.optInt("rooms", 2))), NUMBER);
+        form.endGroup();
+        Runnable syncRooms = () -> roomsGroup.setVisibility(
+                "Multi-room".equals(types.getSelectedItem().toString()) ? View.VISIBLE : View.GONE);
+        types.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id) { syncRooms.run(); }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p) {}
+        });
+        syncRooms.run();
         List<JSONObject> floors = Ledger.rows(app.property(app.state), "floors");
         String[] floorNames = new String[floors.size() + 1];
         floorNames[0] = "Unassigned";
@@ -236,7 +356,7 @@ final class RentalScreens {
                     Ledger.delete(property, "units", id);
                 });
         form.show("Save rental", () -> {
-            String title = required(name, "a rental name");
+            String title = required(name, "a name");
             String type = types.getSelectedItem().toString();
             int count = "Multi-room".equals(type) ? integer(rooms, 2, 500, "a room count") : 1;
             String consumerId = value(consumer);
@@ -252,9 +372,16 @@ final class RentalScreens {
                 if (!floor.isEmpty()) Ledger.require(property, "floors", floor);
                 JSONObject unit = existing == null ? Ledger.create(property, "units") : Ledger.require(property, "units", id[0]);
                 checkEdit(existing, unit, "name", "type", "rooms", "consumer", "notes", "floor", "askingRent");
+                String previousUnitName = unit.optString("name");
                 if (!consumerId.equals(unit.optString("consumer"))) unit.remove("electricityStatus");
                 unit.put("name", title).put("type", type).put("rooms", count).put("floor", floor)
                         .put("consumer", consumerId).put("notes", value(notes));
+                if (existing != null && !previousUnitName.isEmpty()) {
+                    JSONObject activeTenant = Ledger.displayedTenant(unit, Ledger.today());
+                    if (activeTenant != null && previousUnitName.equalsIgnoreCase(activeTenant.optString("name"))) {
+                        activeTenant.put("name", title);
+                    }
+                }
                 if (asking == 0) {
                     unit.remove("askingRent");
                     unit.remove("askingRentSet");
@@ -430,11 +557,14 @@ final class RentalScreens {
                 long advance = Ledger.advanceReceived(tenant, today);
                 if (nextDue != null && !YearMonth.from(nextDue.due()).isAfter(thisMonth)) {
                     boolean dueToday = today.equals(nextDue.due());
-                    rentSummary = (dueToday ? "Due today · " : "Due " + date(nextDue.due().toString()) + " · ")
+                    rentSummary = (dueToday ? "Due today · " : "To be collected " + date(nextDue.due().toString()) + "\n")
                             + Ledger.money(nextDue.balance());
                     rentSummaryColor = dueToday ? Ui.RED : Ui.MUTED;
                 } else if (advance > 0) {
                     rentSummary = "Advance " + Ledger.money(advance);
+                    rentSummaryColor = Ui.MUTED;
+                } else if (nextDue != null) {
+                    rentSummary = "To be collected " + date(nextDue.due().toString()) + "\n" + Ledger.money(nextDue.balance());
                     rentSummaryColor = Ui.MUTED;
                 } else {
                     rentSummary = "₹0 outstanding";
@@ -471,18 +601,9 @@ final class RentalScreens {
                         () -> app.rentHistory("")));
         LinearLayout billTile = detailTile("Electricity bill", billSummary, billSummaryColor, R.drawable.ic_bolt,
                 Ui.BLUE, Ui.BLUE_SOFT, app::electricityHistory);
-        app.ui.weight(row, rentTile);
+        row.addView(rentTile, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1));
         row.addView(new View(app), new LinearLayout.LayoutParams(app.ui.dp(10), 1));
-        app.ui.weight(row, billTile);
-        row.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int max = Math.max(rentTile.getHeight(), billTile.getHeight());
-            if (max > 0 && rentTile.getHeight() != billTile.getHeight()) {
-                row.post(() -> {
-                    rentTile.setMinimumHeight(max);
-                    billTile.setMinimumHeight(max);
-                });
-            }
-        });
+        row.addView(billTile, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1));
         app.ui.gap(app.body, 4);
         app.body.addView(row);
     }
@@ -492,20 +613,27 @@ final class RentalScreens {
         LinearLayout tile = app.ui.vertical();
         tile.setPadding(app.ui.dp(13), app.ui.dp(12), app.ui.dp(13), app.ui.dp(12));
         tile.setMinimumHeight(app.ui.dp(116));
-        LinearLayout top = app.ui.horizontal();
-        top.addView(app.ui.iconBadge(icon, color, Color.WHITE));
-        View spacer = new View(app);
-        app.ui.weight(top, spacer);
+
+        FrameLayout top = new FrameLayout(app);
+        View badge = app.ui.iconBadge(icon, color, Color.WHITE);
+        FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(app.ui.dp(42), app.ui.dp(42));
+        badgeParams.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        top.addView(badge, badgeParams);
+
         View arrow = app.ui.icon(R.drawable.ic_chevron, color, 20);
         arrow.setRotation(-90f);
-        top.addView(arrow, new LinearLayout.LayoutParams(app.ui.dp(24), app.ui.dp(24)));
-        tile.addView(top);
-        app.ui.gap(tile, 8);
-        tile.addView(app.ui.text(label, 16, color, true));
+        FrameLayout.LayoutParams arrowParams = new FrameLayout.LayoutParams(app.ui.dp(24), app.ui.dp(24));
+        arrowParams.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        top.addView(arrow, arrowParams);
+
+        tile.addView(top, new LinearLayout.LayoutParams(-1, -2));
+        app.ui.gap(tile, 10);
+        TextView labelView = app.ui.text(label, 16, color, true);
+        tile.addView(labelView, new LinearLayout.LayoutParams(-1, -2));
         app.ui.gap(tile, 4);
-        var previewView = app.ui.text(preview, 13, previewColor, previewColor == Ui.RED);
+        TextView previewView = app.ui.text(preview, 13, previewColor, previewColor == Ui.RED);
         previewView.setMinLines(2);
-        tile.addView(previewView);
+        tile.addView(previewView, new LinearLayout.LayoutParams(-1, -2));
         tile.setContentDescription(label + ", " + preview + ", open details");
         app.ui.click(tile, tint, 17, Color.TRANSPARENT, openDetails);
         return tile;
@@ -603,7 +731,7 @@ final class RentalScreens {
                 statusText = "Due today · " + Ledger.money(currentCharge.balance());
                 statusColor = Ui.RED;
             } else {
-                statusText = "Due " + date(currentCharge.due().toString()) + " · " + Ledger.money(currentCharge.balance());
+                statusText = "To be collected " + date(currentCharge.due().toString()) + " · " + Ledger.money(currentCharge.balance());
                 statusColor = Ui.INK;
             }
             summary.addView(app.ui.text(statusText, 21, statusColor, true));
@@ -657,7 +785,7 @@ final class RentalScreens {
                     nextText = monthLabel(nextDue.month().toString()) + " · Due today · "
                             + Ledger.money(nextDue.balance());
                 } else {
-                    nextText = monthLabel(nextDue.month().toString()) + " · Due " + date(nextDue.due().toString())
+                    nextText = monthLabel(nextDue.month().toString()) + " · To be collected " + date(nextDue.due().toString())
                             + " · " + Ledger.money(nextDue.balance());
                 }
                 summary.addView(app.ui.text(nextText, 14, dueOrOverdue ? Ui.RED : Ui.INK, true));
@@ -716,7 +844,7 @@ final class RentalScreens {
                 }
             } else {
                 leftTitle = charge.rent() == 0 ? "Rent unrecorded"
-                        : charge.due().isAfter(today) ? "Due " + date(charge.due().toString())
+                        : charge.due().isAfter(today) ? "To be collected " + date(charge.due().toString())
                         : "Unpaid · Due " + date(charge.due().toString());
                 leftSubtitle = charge.rent() == 0 ? "No payment recorded" : Ledger.money(charge.balance()) + " due";
             }
@@ -781,19 +909,30 @@ final class RentalScreens {
     }
 
     void editTenant(JSONObject existing) {
+        JSONObject currentUnit = app.unit(app.state);
         String title = existing == null ? "Add tenant" : "Edit tenant";
-        app.heading(title, app.unit(app.state).optString("name"));
+        app.heading(title, currentUnit.optString("name"));
         MainActivity.Form form = app.new Form(title);
-        EditText name = form.field("Tenant name", field(existing, "name"), TEXT);
+        EditText name = form.field("Tenant name", existing == null ? currentUnit.optString("name") : field(existing, "name"), TEXT);
         EditText phone = form.field("Mobile with country code", field(existing, "phone"), PHONE);
         EditText occupation = form.field("Occupation", field(existing, "occupation"), TEXT);
         EditText household = form.field("People in household", existing == null ? "1" : Integer.toString(existing.optInt("household", 1)), NUMBER);
-        CalendarField start = form.dateField("Move-in date", existing == null ? Ledger.today().toString() : field(existing, "start"), false);
+        LocalDate initialStart = existing == null ? Ledger.today() : LocalDate.parse(field(existing, "start"));
+        CalendarField start = form.dateField("Move-in date", initialStart.toString(), false);
         CalendarField end = form.dateField("Move-out date (optional)", field(existing, "end"), true);
-        long asking = app.unit(app.state).optLong("askingRent");
+        long asking = currentUnit.optLong("askingRent");
         EditText rent = existing == null ? form.field("Monthly rent (₹)", asking > 0 ? Ledger.amountInput(asking) : "", MONEY) : null;
-        Spinner due = form.choices("Rent due day each month", DUE_DAYS,
-                existing == null ? "1" : Integer.toString(existing.optInt("dueDay", 1)));
+        int initialDue = existing == null ? initialStart.getDayOfMonth() : existing.optInt("dueDay", 1);
+        Spinner due = form.choices("Rent due day each month", DUE_DAYS, Integer.toString(initialDue));
+        int[] syncedDueDay = {initialDue};
+        if (existing == null) {
+            start.onChange(() -> {
+                if (due.getSelectedItemPosition() + 1 == syncedDueDay[0]) {
+                    syncedDueDay[0] = start.date().getDayOfMonth();
+                    due.setSelection(syncedDueDay[0] - 1);
+                }
+            });
+        }
         Spinner cycle = form.choices("Rent collection cycle",
                 new String[]{Ledger.CollectionCycle.DUE.label, Ledger.CollectionCycle.ADVANCE.label},
                 existing == null ? Ledger.CollectionCycle.DUE.label : Ledger.CollectionCycle.of(existing).label);
@@ -815,10 +954,14 @@ final class RentalScreens {
                         : Ledger.require(unit, "tenants", id[0]);
                 checkEdit(existing, tenant, "name", "phone", "occupation", "household", "start", "end", "dueDay", "cycle", "notes");
                 guardDates(tenant, begin, finish);
+                String previousTenantName = tenant.optString("name");
                 tenant.put("name", nameValue).put("phone", mobile).put("occupation", value(occupation))
                         .put("household", people).put("start", begin.toString())
                         .put("end", finish == null ? "" : finish.toString()).put("dueDay", dueDay)
                         .put("cycle", cycleValue).put("notes", value(notes));
+                if (existing != null && !previousTenantName.isEmpty() && previousTenantName.equalsIgnoreCase(unit.optString("name"))) {
+                    unit.put("name", nameValue);
+                }
                 YearMonth first = YearMonth.from(begin);
                 if (existing == null) {
                     Ledger.create(tenant, "rates").put("month", first.toString()).put("amount", paise)

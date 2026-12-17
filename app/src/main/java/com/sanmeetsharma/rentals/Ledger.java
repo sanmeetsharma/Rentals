@@ -155,7 +155,10 @@ final class Ledger {
         if (month.isBefore(YearMonth.from(start)) || month.isAfter(YearMonth.from(end))) return null;
 
         long rent = rentForMonth(rows(tenant, "rates"), month);
-        YearMonth dueMonth = CollectionCycle.of(tenant) == CollectionCycle.ADVANCE ? month.minusMonths(1) : month;
+        YearMonth dueMonth = switch (CollectionCycle.of(tenant)) {
+            case ADVANCE -> month.minusMonths(1);
+            case DUE -> month.plusMonths(1);
+        };
         LocalDate due = dueMonth.atDay(Math.min(tenant.optInt("dueDay", 1), dueMonth.lengthOfMonth()));
         if (due.isBefore(start)) due = start;
         if (due.isAfter(end)) due = end;

@@ -26,8 +26,13 @@ import org.json.JSONObject;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -302,6 +307,20 @@ public final class MainActivity extends SecureActivity {
         render();
     }
 
+    void openRentHistory(String property, String unit, String tenant) {
+        tab = 1;
+        propertyId = property;
+        unitId = unit;
+        tenantId = tenant;
+        billId = "";
+        editingTenant = false;
+        returnToUnit = false;
+        tenantDetailsExpanded = false;
+        history = History.RENT;
+        rentHistoryTenantId = tenant;
+        render();
+    }
+
     void electricityHistory() {
         history = History.ELECTRICITY;
         render();
@@ -458,6 +477,34 @@ public final class MainActivity extends SecureActivity {
         showPrivateContent(root);
     }
 
+    private static final class TenantOutstanding {
+        final JSONObject property, unit, tenant;
+        long totalDue;
+        LocalDate oldestDue;
+        YearMonth oldestMonth;
+        int months;
+
+        TenantOutstanding(JSONObject property, JSONObject unit, JSONObject tenant,
+                          long balance, LocalDate due, YearMonth month) {
+            this.property = property;
+            this.unit = unit;
+            this.tenant = tenant;
+            this.totalDue = balance;
+            this.oldestDue = due;
+            this.oldestMonth = month;
+            this.months = 1;
+        }
+
+        void add(long balance, LocalDate due, YearMonth month) {
+            totalDue += balance;
+            months++;
+            if (due.isBefore(oldestDue)) {
+                oldestDue = due;
+                oldestMonth = month;
+            }
+        }
+    }
+
     private void overview() {
         LocalDate today = Ledger.today();
         YearMonth month = YearMonth.from(today);
@@ -465,6 +512,7 @@ public final class MainActivity extends SecureActivity {
         List<Ledger.Charge> charges = Ledger.charges(state, today);
         long due = 0, monthly = 0, collected = 0;
         int unpaid = 0, units = 0, occupied = 0;
+        Map<String, TenantOutstanding> dueByTenant = new LinkedHashMap<>();
         List<JSONObject> properties = Ledger.rows(state, "properties");
         for (JSONObject property : properties) {
             for (JSONObject unit : Ledger.rows(property, "units")) {
@@ -485,6 +533,14 @@ public final class MainActivity extends SecureActivity {
             if (!charge.due().isAfter(today) && charge.balance() > 0) {
                 due += charge.balance();
                 unpaid++;
+                String id = charge.tenant().optString("id");
+                TenantOutstanding existing = dueByTenant.get(id);
+                if (existing == null) {
+                    dueByTenant.put(id, new TenantOutstanding(charge.property(), charge.unit(),
+                            charge.tenant(), charge.balance(), charge.due(), charge.month()));
+                } else {
+                    existing.add(charge.balance(), charge.due(), charge.month());
+                }
             }
         }
         LinearLayout hero = ui.vertical();
@@ -508,6 +564,26 @@ public final class MainActivity extends SecureActivity {
         stats.addView(divider, new LinearLayout.LayoutParams(ui.dp(10), 1));
         ui.weight(stats, metric("Monthly rent", Ledger.money(monthly)));
         body.addView(stats);
+        if (!dueByTenant.isEmpty()) {
+            List<TenantOutstanding> overdueTenants = new ArrayList<>(dueByTenant.values());
+            overdueTenants.sort(Comparator.comparing(item -> item.oldestDue));
+            section("Outstanding rent", "Open ledger", () -> selectTab(2));
+            for (TenantOutstanding item : overdueTenants) {
+                String unitName = item.unit.optString("name");
+                String propName = item.property.optString("name");
+                String tenantName = item.tenant.optString("name");
+                String place = unitName.equalsIgnoreCase(tenantName) ? propName : unitName + " · " + propName;
+                long days = ChronoUnit.DAYS.between(item.oldestDue, today);
+                String statusText = item.months > 1
+                        ? item.months + " months due · Oldest " + item.oldestMonth.format(MONTH)
+                        : days == 0 ? "Due today"
+                        : days + (days == 1 ? " day overdue" : " days overdue");
+                card(R.drawable.ic_rent, Ui.RED, 0xfff9e6e8, tenantName, place + "\n" + statusText,
+                        Ledger.money(item.totalDue), Ui.RED,
+                        () -> openRentHistory(item.property.optString("id"), item.unit.optString("id"),
+                                item.tenant.optString("id")));
+            }
+        }
         if (state.optString(GoogleAccount.FIELD).isEmpty()) {
             ui.gap(body, 13);
             String signInError = googleAccount.lastError();
@@ -829,10 +905,20 @@ public final class MainActivity extends SecureActivity {
     }
 
     void card(int icon, String title, String subtitle, String right, Runnable callback, String action, Runnable onAction) {
+        card(icon, Ui.GREEN, Ui.SOFT, title, subtitle, right, Ui.GREEN, callback, action, onAction);
+    }
+
+    void card(int icon, int iconColor, int iconBackground, String title, String subtitle, String right,
+              int rightColor, Runnable callback) {
+        card(icon, iconColor, iconBackground, title, subtitle, right, rightColor, callback, "", null);
+    }
+
+    private void card(int icon, int iconColor, int iconBackground, String title, String subtitle, String right,
+                      int rightColor, Runnable callback, String action, Runnable onAction) {
         LinearLayout row = ui.horizontal();
         row.setPadding(ui.dp(14), ui.dp(13), ui.dp(14), ui.dp(13));
         if (icon != 0) {
-            var badge = ui.iconBadge(icon, Ui.GREEN, Ui.SOFT);
+            var badge = ui.iconBadge(icon, iconColor, iconBackground);
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) badge.getLayoutParams();
             params.setMarginEnd(ui.dp(11));
             row.addView(badge, params);
@@ -845,7 +931,7 @@ public final class MainActivity extends SecureActivity {
         }
         ui.weight(row, copy);
         if (!right.isEmpty()) {
-            TextView detail = ui.text(right, 13, Ui.GREEN, true);
+            TextView detail = ui.text(right, 13, rightColor, true);
             detail.setPadding(ui.dp(10), 0, 0, 0);
             row.addView(detail);
         }
@@ -905,6 +991,7 @@ public final class MainActivity extends SecureActivity {
 
     final class Form {
         private final LinearLayout fields;
+        private LinearLayout target;
         private final ScrollView scroll;
         private final String title;
 
@@ -912,9 +999,19 @@ public final class MainActivity extends SecureActivity {
             this.title = title;
             fields = ui.vertical();
             fields.setPadding(ui.dp(21), ui.dp(9), ui.dp(21), ui.dp(8));
+            target = fields;
             scroll = new ScrollView(MainActivity.this);
             scroll.addView(fields);
         }
+
+        LinearLayout beginGroup() {
+            LinearLayout group = ui.vertical();
+            target.addView(group, new LinearLayout.LayoutParams(-1, -2));
+            target = group;
+            return group;
+        }
+
+        void endGroup() { target = fields; }
 
         EditText field(String label, String initial, int input) {
             label(label);
@@ -926,8 +1023,8 @@ public final class MainActivity extends SecureActivity {
             field.setHint(label);
             field.setTextSize(16);
             field.setFreezesText(false);
-            fields.addView(field, new LinearLayout.LayoutParams(-1, -2));
-            ui.gap(fields, 9);
+            target.addView(field, new LinearLayout.LayoutParams(-1, -2));
+            ui.gap(target, 9);
             return field;
         }
 
@@ -947,8 +1044,8 @@ public final class MainActivity extends SecureActivity {
         private CalendarField calendarField(String label, LocalDate initial, boolean monthOnly, boolean optional, LocalDate latest) {
             label(label);
             CalendarField field = new CalendarField(MainActivity.this, label, initial, monthOnly, optional, latest);
-            fields.addView(field.view(), new LinearLayout.LayoutParams(-1, -2));
-            ui.gap(fields, 9);
+            target.addView(field.view(), new LinearLayout.LayoutParams(-1, -2));
+            ui.gap(target, 9);
             return field;
         }
 
@@ -960,33 +1057,33 @@ public final class MainActivity extends SecureActivity {
             int selected = adapter.getPosition(current);
             if (selected >= 0) spinner.setSelection(selected);
             spinner.setMinimumHeight(ui.dp(45));
-            fields.addView(spinner);
-            ui.gap(fields, 9);
+            target.addView(spinner);
+            ui.gap(target, 9);
             return spinner;
         }
 
-        void label(String label) { fields.addView(ui.text(label, 13, Ui.MUTED, true)); }
+        void label(String label) { target.addView(ui.text(label, 13, Ui.MUTED, true)); }
 
         void add(View view) {
-            ui.gap(fields, 5);
-            fields.addView(view, new LinearLayout.LayoutParams(-1, -2));
-            ui.gap(fields, 9);
+            ui.gap(target, 5);
+            target.addView(view, new LinearLayout.LayoutParams(-1, -2));
+            ui.gap(target, 9);
         }
 
         TextView noteText(String description) {
             TextView view = ui.text(description, 13, Ui.MUTED, false);
-            fields.addView(view);
-            ui.gap(fields, 8);
+            target.addView(view);
+            ui.gap(target, 8);
             return view;
         }
 
         void note(String description) {
-            ui.gap(fields, 5);
-            fields.addView(ui.text(description, 15, Ui.INK, false));
-            ui.gap(fields, 8);
+            ui.gap(target, 5);
+            target.addView(ui.text(description, 15, Ui.INK, false));
+            ui.gap(target, 8);
         }
 
-        void button(String label, Runnable action) { fields.addView(ui.button(label, false, action)); }
+        void button(String label, Runnable action) { target.addView(ui.button(label, false, action)); }
 
         AlertDialog.Builder builder() { return new AlertDialog.Builder(MainActivity.this).setTitle(title).setView(scroll); }
 
