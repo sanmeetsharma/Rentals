@@ -481,8 +481,7 @@ final class RentalScreens {
         String timing = recorded.isEmpty() ? "" : "Set " + date(recorded);
         if (rate != null) timing += (timing.isEmpty() ? "" : "\n") + "From " + monthLabel(rate.optString("month"));
         if (timing.isEmpty()) {
-            View space = new View(app);
-            app.ui.weight(footer, space);
+            footer.addView(new View(app), new LinearLayout.LayoutParams(0, 1, 1));
         } else {
             app.ui.weight(footer, app.ui.text(timing, 12, Ui.SOFT, false));
         }
@@ -601,9 +600,18 @@ final class RentalScreens {
                         () -> app.rentHistory("")));
         LinearLayout billTile = detailTile("Electricity bill", billSummary, billSummaryColor, R.drawable.ic_bolt,
                 Ui.BLUE, Ui.BLUE_SOFT, app::electricityHistory);
-        row.addView(rentTile, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1));
+        app.ui.weight(row, rentTile);
         row.addView(new View(app), new LinearLayout.LayoutParams(app.ui.dp(10), 1));
-        row.addView(billTile, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1));
+        app.ui.weight(row, billTile);
+        row.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int max = Math.max(rentTile.getHeight(), billTile.getHeight());
+            if (max > 0 && rentTile.getHeight() != billTile.getHeight()) {
+                row.post(() -> {
+                    rentTile.setMinimumHeight(max);
+                    billTile.setMinimumHeight(max);
+                });
+            }
+        });
         app.ui.gap(app.body, 4);
         app.body.addView(row);
     }
