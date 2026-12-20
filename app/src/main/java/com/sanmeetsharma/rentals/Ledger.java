@@ -297,8 +297,9 @@ final class Ledger {
                 throw new IllegalArgumentException(first.format(MONTH_LABEL) + " is already due on "
                         + received.format(DATE_LABEL) + ". Choose Due basis instead.");
             }
-        } else if (basis == PaymentBasis.ADVANCE && first.isBefore(receivedMonth)) {
-            first = receivedMonth;
+        } else if (basis == PaymentBasis.ADVANCE && first.isBefore(receivedMonth.minusMonths(1))) {
+            // Last month's rent can still be upcoming on a due-basis tenancy.
+            first = receivedMonth.minusMonths(1);
         }
         Map<String, Long> amounts = paidByMonth(tenant, payment);
         if (startingMonth != null) {
@@ -401,6 +402,18 @@ final class Ledger {
     }
 
     static List<Charge> charges(JSONObject state, LocalDate through) {
+        return charges(state, through, false);
+    }
+
+    static List<Charge> ledgerEntries(JSONObject state, LocalDate today) {
+        LocalDate horizon = today.plusDays(30);
+        List<Charge> entries = charges(state, horizon, true);
+        entries.removeIf(charge -> charge.paid() == 0 && charge.due().isAfter(horizon)
+                && charge.month().isAfter(YearMonth.from(today)));
+        return entries;
+    }
+
+    private static List<Charge> charges(JSONObject state, LocalDate through, boolean includeFutureReceipts) {
         List<Charge> charges = new ArrayList<>();
         YearMonth baseLast = YearMonth.from(through);
         for (JSONObject property : rows(state, "properties")) {
@@ -415,6 +428,14 @@ final class Ledger {
                     while (!month.isAfter(until)) {
                         charges.add(charge(property, unit, tenant, month, amounts.getOrDefault(month.toString(), 0L)));
                         month = month.plusMonths(1);
+                    }
+                    if (includeFutureReceipts) {
+                        for (Map.Entry<String, Long> payment : amounts.entrySet()) {
+                            YearMonth covered = YearMonth.parse(payment.getKey());
+                            if (!covered.isAfter(until)) continue;
+                            Charge paid = charge(property, unit, tenant, covered, payment.getValue());
+                            if (paid != null) charges.add(paid);
+                        }
                     }
                 }
             }

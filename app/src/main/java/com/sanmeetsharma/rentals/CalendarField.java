@@ -36,7 +36,9 @@ final class CalendarField {
         this.monthOnly = monthOnly;
         this.optional = optional;
         this.latest = latest;
-        button = app.ui.button("", false, monthOnly ? this::chooseMonth : this::chooseDate);
+        button = app.ui.button("", R.drawable.ic_calendar, Ui.GREEN, Ui.SOFT,
+                monthOnly ? this::chooseMonth : this::chooseDate);
+        button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
         select(selected);
     }
 

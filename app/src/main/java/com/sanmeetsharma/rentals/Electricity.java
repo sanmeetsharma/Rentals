@@ -24,7 +24,7 @@ final class Electricity {
     static int unrecordedBills(JSONObject unit) {
         int count = 0;
         for (JSONObject bill : Ledger.rows(unit, "bills")) {
-            if (!hasAmount(bill) && recorded(bill) == 0) count++;
+            if (!hasAmount(bill)) count++;
         }
         return count;
     }

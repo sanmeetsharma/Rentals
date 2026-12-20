@@ -8,6 +8,17 @@ import java.io.IOException;
 import static org.junit.Assert.*;
 
 public class ElectricityTest {
+    @Test public void paymentWithoutABillTotalStillNeedsAnAmount() throws Exception {
+        JSONObject unit = new JSONObject();
+        JSONObject bill = Ledger.create(unit, "bills").put("month", "2027-01");
+        Ledger.create(bill, "payments").put("amount", 100);
+        assertEquals(1, Electricity.unrecordedBills(unit));
+        assertEquals("Payment recorded", Electricity.localStatus(bill));
+        bill.put("amount", 100);
+        assertEquals(0, Electricity.unrecordedBills(unit));
+        assertEquals("Paid", Electricity.localStatus(bill));
+    }
+
     private static final String CONSUMER = "000000000001";
     private static final String STATEMENT = """
             <input id="hcid" value="000000000001">

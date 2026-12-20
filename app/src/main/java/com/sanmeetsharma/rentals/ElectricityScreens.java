@@ -88,28 +88,35 @@ final class ElectricityScreens {
     void history(JSONObject unit) {
         app.usePattern(Ui.BLUE_PATTERN_BG, Ui.BLUE_PATTERN_LINE);
         String consumer = unit.optString("consumer");
-        app.heading("Bill history", unit.optString("name"), "Add bill", () -> editBill(null));
-        LinearLayout online = electricityPanel("HPSEBL", consumer.isEmpty()
-                ? "Add the consumer ID in the rental settings." : "Consumer ID " + consumer);
+        app.heading("Bill history", "", "Add bill", () -> editBill(null));
+        long outstanding = Electricity.outstanding(unit);
+        LinearLayout online = electricityPanel("Electricity · Saved bills",
+                outstanding > 0 ? Ledger.money(outstanding) + " outstanding"
+                        : Electricity.unrecordedBills(unit) > 0 ? "Amounts missing"
+                        : Ledger.rows(unit, "bills").isEmpty() ? "No bills yet" : "All bills paid");
         if (!consumer.isEmpty()) {
             app.ui.gap(online, 7);
+            online.addView(app.ui.text("Consumer ID " + consumer, 14, Color.WHITE, true));
+            app.ui.gap(online, 4);
             online.addView(app.ui.text(providerSummary(unit), 13, Ui.BLUE_SOFT, false));
         }
+        app.ui.gap(online, 10);
         if (HpseblLatestBill.validConsumer(consumer)) {
-            app.ui.gap(online, 10);
-            online.addView(app.ui.button("Refresh", 0, Ui.BLUE, Ui.BLUE_SOFT, () -> refresh(consumer)));
+            online.addView(app.ui.button("Refresh HPSEBL", R.drawable.ic_refresh, Ui.BLUE, Ui.BLUE_SOFT, () -> refresh(consumer)));
+        } else {
+            online.addView(app.ui.button(consumer.isEmpty() ? "Add HPSEBL consumer ID" : "Edit consumer ID",
+                    consumer.isEmpty() ? R.drawable.ic_add : R.drawable.ic_edit, Ui.BLUE, Ui.BLUE_SOFT, () -> editConsumer(unit)));
         }
         app.body.addView(online);
         List<JSONObject> bills = savedBills(unit);
-        app.section("Saved bills", "", null);
-        if (bills.isEmpty()) app.info("No electricity bills saved.");
+        if (!bills.isEmpty()) app.section("Saved bills", "", null);
         for (JSONObject bill : bills) {
             JSONObject provider = Electricity.providerStatus(unit, bill);
             List<JSONObject> payments = billPayments(bill);
             String details = Electricity.hasAmount(bill) ? Ledger.money(Electricity.amount(bill)) : "Bill amount unrecorded";
             if (!payments.isEmpty()) {
                 String paidDate = payments.get(0).optString("date");
-                details += payments.size() == 1 && !paidDate.isEmpty()
+                details += payments.size() == 1 && !paidDate.isEmpty() && "Paid".equals(Electricity.localStatus(bill))
                         ? " · Paid " + date(paidDate)
                         : " · " + Ledger.money(Electricity.recorded(bill)) + " recorded";
             }
@@ -122,11 +129,11 @@ final class ElectricityScreens {
                     ? Electricity.localStatus(bill) : onlineStatus(provider);
             String billConsumer = bill.optString("consumer", consumer);
             List<MainActivity.CardAction> actions = List.of(
-                    new MainActivity.CardAction("Pay", Ui.BLUE, Ui.BLUE_SOFT, () -> payBill(bill)),
+                    new MainActivity.CardAction("Pay", Color.WHITE, Ui.BLUE, () -> payBill(bill)),
                     new MainActivity.CardAction("Proof", Ui.BLUE, Ui.BLUE_SOFT, () -> billProof(bill)),
                     new MainActivity.CardAction("Show bill", Ui.BLUE, Ui.BLUE_SOFT, () -> showBill(bill, billConsumer)));
             app.historyCard(Ui.BLUE_CARD_LINE, Ui.BLUE, monthLabel(bill.optString("month")), details, status,
-                    () -> app.bill(bill.optString("id")), () -> editBill(bill), Ui.BLUE_SOFT, actions);
+                    () -> billDetails(unit, bill), () -> editBill(bill), Ui.BLUE_SOFT, actions);
         }
 
         if (!consumer.isEmpty() || !bills.isEmpty()) {
@@ -140,6 +147,24 @@ final class ElectricityScreens {
             app.card("HPSEBL bill history", "Official portal for older bills", "Open",
                     () -> app.launch(new Intent(Intent.ACTION_VIEW, Uri.parse(HpseblActivity.HISTORY_URL))));
         }
+    }
+
+    private void editConsumer(JSONObject unit) {
+        MainActivity.Form form = app.new Form("HPSEBL consumer ID");
+        EditText id = form.field("12-digit consumer ID", unit.optString("consumer"), NUMBER);
+        form.show("Save and refresh", () -> {
+            String consumer = value(id);
+            if (!HpseblLatestBill.validConsumer(consumer)) {
+                throw new IllegalArgumentException("Enter the 12 digits shown on your electricity bill.");
+            }
+            app.mutate(root -> {
+                JSONObject current = Ledger.require(app.property(root), "units", unit.optString("id"));
+                checkEdit(unit, current, "consumer");
+                current.put("consumer", consumer);
+                current.remove("electricityStatus");
+            });
+            refresh(consumer);
+        });
     }
 
     private List<JSONObject> billPayments(JSONObject bill) {
@@ -229,49 +254,35 @@ final class ElectricityScreens {
         app.showPrivateDialog(dialog);
     }
 
-    void bill() {
-        app.usePattern(Ui.BLUE_PATTERN_BG, Ui.BLUE_PATTERN_LINE);
-        JSONObject unit = app.unit(app.state);
-        JSONObject bill = app.bill(app.state);
+    private void billDetails(JSONObject unit, JSONObject bill) {
+        MainActivity.Form form = app.new Form(monthLabel(bill.optString("month")) + " bill");
         String consumer = bill.optString("consumer", unit.optString("consumer"));
-        app.heading(monthLabel(bill.optString("month")), consumer.isEmpty() ? unit.optString("name") : "Consumer ID " + consumer,
-                "Edit", () -> editBill(bill));
-        LinearLayout amount = electricityPanel("Electricity bill",
-                Electricity.hasAmount(bill) ? Ledger.money(Electricity.amount(bill)) : "Amount unrecorded");
-        app.ui.gap(amount, 7);
-        amount.addView(app.ui.text(Electricity.localStatus(bill) + " in Rentals · "
-                + Ledger.money(Electricity.recorded(bill)) + " recorded", 13, Ui.BLUE_SOFT, false));
-        app.body.addView(amount);
-        if (!bill.optString("notes").isEmpty()) app.info(bill.optString("notes"));
-
+        if (!consumer.isEmpty()) form.note("Consumer ID " + consumer);
+        form.note(Electricity.localStatus(bill) + " in Rentals · " + Ledger.money(Electricity.recorded(bill)) + " recorded");
         JSONObject provider = Electricity.providerStatus(unit, bill);
         if (provider != null) {
-            app.section("HPSEBL status", "Refresh", () -> refresh(unit.optString("consumer")));
-            app.info(providerSummary(unit));
-            if (provider.has("due")) app.info("Bill due " + date(provider.optString("due")));
+            form.note(providerSummary(unit));
+            if (provider.has("due")) form.note("Bill due " + date(provider.optString("due")));
         }
-
-        app.section("Payments", "Record payment", () -> editPayment(bill, null));
-        List<JSONObject> payments = Ledger.rows(bill, "payments");
-        payments.sort(Comparator.comparing((JSONObject payment) -> payment.optString("date")).reversed());
-        if (payments.isEmpty()) app.info("No payments recorded.");
-        for (JSONObject payment : payments) {
-            String id = payment.optString("id");
-            JSONObject proof = payment.optJSONObject("proof");
+        if (!bill.optString("notes").isEmpty()) form.note(bill.optString("notes"));
+        AlertDialog dialog = form.builder().setNegativeButton("Close", null)
+                .setPositiveButton("Edit bill", (d, w) -> editBill(bill)).create();
+        for (JSONObject payment : billPayments(bill)) {
             String notes = payment.optString("notes");
-            app.card(Ledger.money(payment.optLong("amount")), date(payment.optString("date"))
-                            + (notes.isEmpty() ? "" : "\n" + notes) + (proof == null ? "\nAttach proof" : "\nView proof"),
-                    "", proof == null
-                            ? () -> app.library().paymentProofPicker(bill.optString("id"), id)
-                            : () -> app.library().paymentProofMenu(proof, bill.optString("id"), id),
-                    "Edit", () -> editPayment(bill, payment));
+            form.note(Ledger.money(payment.optLong("amount")) + " · " + date(payment.optString("date"))
+                    + (notes.isEmpty() ? "" : "\n" + notes));
+            form.button("Edit payment", () -> {
+                dialog.dismiss();
+                editPayment(bill, payment);
+            });
         }
-
-        app.section("Bill document", "", null);
         JSONObject document = bill.optJSONObject("doc");
-        if (document == null) app.body.addView(app.ui.button("Attach bill", false,
-                () -> app.library().attachmentPicker("bill", bill.optString("id"))));
-        else app.library().documentCard(document, "bill", bill.optString("id"));
+        form.button(document == null ? "Attach bill" : "Manage bill file", () -> {
+            dialog.dismiss();
+            if (document == null) app.library().attachmentPicker("bill", bill.optString("id"));
+            else app.library().documentMenu(document, "bill", bill.optString("id"));
+        });
+        app.showPrivateDialog(dialog);
     }
 
     private LinearLayout electricityPanel(String label, String value) {
@@ -325,7 +336,7 @@ final class ElectricityScreens {
         return status.isEmpty() ? amount : status + " · " + amount;
     }
 
-    private void editBill(JSONObject bill) {
+    void editBill(JSONObject bill) {
         MainActivity.Form form = app.new Form(bill == null ? "Add electricity bill" : "Edit electricity bill");
         CalendarField month = form.monthField("Billing month", bill == null ? YearMonth.from(Ledger.today()).toString()
                 : bill.optString("month"), false);
@@ -376,7 +387,7 @@ final class ElectricityScreens {
                 else record.put("amount", paise);
                 id[0] = record.optString("id");
             });
-            if (bill == null) app.bill(id[0]);
+            if (bill == null) app.electricityHistory();
         }, delete);
     }
 

@@ -16,6 +16,9 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
+import android.transition.AutoTransition;
+import android.transition.TransitionManager;
+import android.transition.TransitionSet;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -25,18 +28,19 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 final class Ui {
-    static final int BG = 0xfff6f7f2;
+    static final int BG = 0xfff5f8f7;
     static final int CARD = 0xffffffff;
-    static final int INK = 0xff172d25;
-    static final int MUTED = 0xff4c6357;
-    static final int LINE = 0xffe0e7df;
-    static final int GREEN = 0xff173e2e;
-    static final int SOFT = 0xffe5f0e7;
+    static final int INK = 0xff132f2c;
+    static final int MUTED = 0xff526964;
+    static final int LINE = 0xffdce7e3;
+    static final int GREEN = 0xff0b5b4c;
+    static final int SOFT = 0xffdef2e9;
+    static final int FOREST = 0xff103d37;
     static final int GOLD = 0xfff5d779;
     static final int ALERT = 0xff9b3b23;
     static final int RED = 0xffa92e3d;
-    static final int BLUE = 0xff25446b;
-    static final int BLUE_SOFT = 0xffe6eef9;
+    static final int BLUE = 0xff214e87;
+    static final int BLUE_SOFT = 0xffe2edff;
     static final int GREEN_PATTERN_BG = 0xfff2f7f3;
     static final int GREEN_PATTERN_LINE = 0x15173e2e;
     static final int GREEN_CARD_LINE = 0xffcfe0d3;
@@ -49,6 +53,11 @@ final class Ui {
     Ui(Activity activity) { this.activity = activity; }
 
     int dp(float size) { return Math.round(size * activity.getResources().getDisplayMetrics().density); }
+
+    boolean compact() {
+        var config = activity.getResources().getConfiguration();
+        return config.screenWidthDp / config.fontScale < 330;
+    }
 
     void inset(View view) {
         if (Build.VERSION.SDK_INT >= 30) {
@@ -78,7 +87,11 @@ final class Ui {
         view.setText(value);
         view.setTextSize(size);
         view.setTextColor(color);
-        view.setTypeface(Typeface.create(bold ? "sans-serif-medium" : "sans-serif", Typeface.NORMAL));
+        view.setTypeface(Typeface.create(Typeface.SANS_SERIF, bold ? (size >= 19 ? 700 : 600) : 400, false));
+        if (size >= 19) view.setLetterSpacing(-0.025f);
+        if (Build.VERSION.SDK_INT >= 29) {
+            view.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
+        }
         view.setIncludeFontPadding(false);
         view.setLineSpacing(dp(2), 1f);
         return view;
@@ -144,7 +157,7 @@ final class Ui {
     TextView button(String label, int icon, int foreground, int background, Runnable action) {
         TextView button = text(label, 14, foreground, true);
         button.setPadding(dp(13), dp(11), dp(13), dp(11));
-        button.setMinHeight(dp(46));
+        button.setMinHeight(dp(48));
         button.setGravity(Gravity.CENTER);
         if (icon != 0) {
             button.setCompoundDrawablesRelative(tintedIcon(icon, foreground, 18), null, null, null);
@@ -156,9 +169,8 @@ final class Ui {
 
     TextView inlineButton(String label, int foreground, int background, Runnable action) {
         TextView button = text(label, 13, foreground, true);
-        button.setSingleLine(true);
-        button.setPadding(dp(10), dp(8), dp(10), dp(8));
-        button.setMinHeight(dp(40));
+        button.setPadding(dp(5), dp(8), dp(5), dp(8));
+        button.setMinHeight(dp(48));
         button.setGravity(Gravity.CENTER);
         click(button, background, 11, Color.TRANSPARENT, action);
         return button;
@@ -192,6 +204,51 @@ final class Ui {
 
     void weight(LinearLayout line, View child) {
         line.addView(child, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+    }
+
+    void equalTile(LinearLayout row, View tile, int spacing) {
+        // Keep every child match-parent so a fixed-height spacer cannot collapse the row.
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1);
+        if (row.getChildCount() > 0) params.setMarginStart(dp(spacing));
+        row.addView(tile, params);
+    }
+
+    void divider(LinearLayout column, int color) {
+        View divider = new View(activity);
+        divider.setBackgroundColor(color);
+        column.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(0.7f))));
+    }
+
+    void space(LinearLayout row, int size) {
+        row.addView(new View(activity), new LinearLayout.LayoutParams(dp(size), 1));
+    }
+
+    ImageView forward(int color) {
+        ImageView indicator = icon(R.drawable.ic_chevron, color, 20);
+        indicator.setRotation(-90);
+        indicator.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(24)));
+        return indicator;
+    }
+
+    void toggleDetails(LinearLayout container, View details, View arrow, boolean expanded) {
+        if (ValueAnimator.areAnimatorsEnabled() && container.isLaidOut()) {
+            AutoTransition change = new AutoTransition();
+            change.setOrdering(TransitionSet.ORDERING_TOGETHER);
+            change.setDuration(190);
+            change.setInterpolator(new DecelerateInterpolator());
+            TransitionManager.beginDelayedTransition(container, change);
+            arrow.animate().rotation(expanded ? 180 : 0).setDuration(190).start();
+        } else {
+            arrow.setRotation(expanded ? 180 : 0);
+        }
+        details.setVisibility(expanded ? View.VISIBLE : View.GONE);
+    }
+
+    void selectIcon(View icon) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
+        icon.setScaleX(.84f);
+        icon.setScaleY(.84f);
+        icon.animate().scaleX(1).scaleY(1).setDuration(180).setInterpolator(new DecelerateInterpolator()).start();
     }
 
     void enter(View page) {

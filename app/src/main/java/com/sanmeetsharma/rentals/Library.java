@@ -111,7 +111,8 @@ final class Library {
                     "Installed version " + BuildConfig.VERSION_NAME + " · Tap to download and install",
                     "›", () -> promptUpdate(available));
         } else {
-            app.card("Version " + BuildConfig.VERSION_NAME, updateNote, "", null);
+            app.card("Version " + BuildConfig.VERSION_NAME, updateNote, "", null,
+                    checkingUpdate ? "" : "Check now", checkingUpdate ? null : this::checkNow);
         }
     }
 
@@ -140,6 +141,13 @@ final class Library {
                 ? availableRelease : null;
     }
 
+    private void checkNow() {
+        if (checkingUpdate || downloadingUpdate) return;
+        lastUpdateCheckElapsed = -1;
+        autoCheckUpdate();
+        app.refresh();
+    }
+
     void autoCheckUpdate() {
         long now = SystemClock.elapsedRealtime();
         if (checkingUpdate || downloadingUpdate) return;
@@ -152,7 +160,7 @@ final class Library {
         }
         lastUpdateCheckElapsed = now;
         checkingUpdate = true;
-        updateNote = "Checking automatically…";
+        updateNote = "Checking for updates…";
         SharedPreferences prefs = app.getSharedPreferences("updates", Context.MODE_PRIVATE);
         String cachedEtag = prefs.getString("etag", "");
         String cachedTag = prefs.getString("tag", "");
@@ -201,7 +209,10 @@ final class Library {
             } catch (Exception ignored) {
                 app.runOnUiThread(() -> {
                     checkingUpdate = false;
-                    updateNote = "Checks automatically on launch";
+                    updateNote = "Couldn’t check GitHub. Try again.";
+                    app.afterUnlock(() -> {
+                        if (app.tab == 3) app.refresh();
+                    });
                 });
             }
         });
@@ -427,12 +438,6 @@ final class Library {
             }
         }
         return "Attachment";
-    }
-
-    void documentCard(JSONObject doc, String target, String bill) {
-        String added = doc.optString("added");
-        app.card(doc.optString("name"), added.isEmpty() ? "" : "Added " + date(added), "›",
-                () -> documentMenu(doc, target, bill));
     }
 
     void documentMenu(JSONObject doc, String target, String bill) {

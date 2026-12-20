@@ -50,7 +50,16 @@ public final class MainActivity extends SecureActivity {
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("d MMM uuuu", Locale.ENGLISH);
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("MMMM uuuu", Locale.ENGLISH);
     private static final String[] TABS = {"Overview", "Properties", "Rent", "Settings"};
-    private static final String[] ICONS = {"⌂", "▤", "₹", "⚙"};
+    private static final int[] ICONS = {R.drawable.ic_overview, R.drawable.ic_property, R.drawable.ic_rent, R.drawable.ic_settings};
+    private enum RentFilter {
+        DUE("Due"), UPCOMING("Upcoming"), PAID("Paid"), ALL("All");
+
+        final String label;
+        RentFilter(String label) { this.label = label; }
+    }
+    private RentFilter rentFilter;
+    private int historyOrigin = -1;
+    private int historyScroll;
     private enum History { NONE, RENT, ELECTRICITY }
 
     Vault vault;
@@ -60,7 +69,6 @@ public final class MainActivity extends SecureActivity {
     String propertyId = "";
     String unitId = "";
     String tenantId = "";
-    String billId = "";
     boolean editingTenant;
     boolean returnToUnit;
     boolean tenantDetailsExpanded;
@@ -73,6 +81,7 @@ public final class MainActivity extends SecureActivity {
     private DriveSyncUi driveSync;
     private GoogleAccountUi googleAccount;
     private ScrollView pageScroll;
+    private View activeTabIcon;
     private final OnBackPressedCallback backNavigation = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() {
             if (!canAccess() || (tab == 0 && propertyId.isEmpty())) finish();
@@ -89,10 +98,12 @@ public final class MainActivity extends SecureActivity {
         getOnBackPressedDispatcher().addCallback(this, backNavigation);
         if (saved != null) {
             tab = saved.getInt("tab");
+            historyOrigin = saved.getInt("historyOrigin", -1);
+            historyScroll = saved.getInt("historyScroll");
+            if (saved.containsKey("filter")) rentFilter = RentFilter.valueOf(saved.getString("filter"));
             propertyId = saved.getString("property", "");
             unitId = saved.getString("unit", "");
             tenantId = saved.getString("tenant", "");
-            billId = saved.getString("bill", "");
             editingTenant = saved.getBoolean("editingTenant");
             returnToUnit = saved.getBoolean("returnToUnit");
             tenantDetailsExpanded = saved.getBoolean("tenantDetailsExpanded");
@@ -133,10 +144,12 @@ public final class MainActivity extends SecureActivity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putInt("tab", tab);
+        out.putInt("historyOrigin", historyOrigin);
+        out.putInt("historyScroll", historyScroll);
+        if (rentFilter != null) out.putString("filter", rentFilter.name());
         out.putString("property", propertyId);
         out.putString("unit", unitId);
         out.putString("tenant", tenantId);
-        out.putString("bill", billId);
         out.putBoolean("editingTenant", editingTenant);
         out.putBoolean("returnToUnit", returnToUnit);
         out.putBoolean("tenantDetailsExpanded", tenantDetailsExpanded);
@@ -157,6 +170,9 @@ public final class MainActivity extends SecureActivity {
     }
 
     private void unavailable() {
+        propertyId = unitId = tenantId = "";
+        editingTenant = false;
+        clearHistory();
         frame();
         heading("Storage unavailable", "");
         empty("Could not open saved records", "If the local storage is unavailable, select a Rentals backup to restore your records.");
@@ -208,17 +224,22 @@ public final class MainActivity extends SecureActivity {
 
     void selectTab(int selected) {
         if (!canAccess() || vault == null) return;
+        if (state != null && pageScroll != null && tab == selected && propertyId.isEmpty()) {
+            pageScroll.smoothScrollTo(0, 0);
+            return;
+        }
         tab = selected;
+        rentFilter = null;
         propertyId = "";
         unitId = "";
         tenantId = "";
-        billId = "";
         editingTenant = false;
         returnToUnit = false;
         tenantDetailsExpanded = false;
         clearHistory();
         if (state == null) refresh();
         else render();
+        if (activeTabIcon != null) ui.selectIcon(activeTabIcon);
     }
 
     void property(String id) {
@@ -226,7 +247,6 @@ public final class MainActivity extends SecureActivity {
         propertyId = id;
         unitId = "";
         tenantId = "";
-        billId = "";
         editingTenant = false;
         returnToUnit = false;
         tenantDetailsExpanded = false;
@@ -242,7 +262,6 @@ public final class MainActivity extends SecureActivity {
     private void selectUnit(String id) {
         unitId = id;
         tenantId = "";
-        billId = "";
         editingTenant = false;
         returnToUnit = false;
         tenantDetailsExpanded = false;
@@ -253,7 +272,6 @@ public final class MainActivity extends SecureActivity {
         if (editingTenant) hideKeyboard();
         if (!tenantId.equals(id)) tenantDetailsExpanded = false;
         tenantId = id;
-        billId = "";
         editingTenant = false;
         returnToUnit = false;
         clearHistory();
@@ -295,24 +313,19 @@ public final class MainActivity extends SecureActivity {
 
     void cancelTenantEdit() { back(); }
 
-    void bill(String id) {
-        history = History.ELECTRICITY;
-        billId = id;
-        render();
-    }
-
     void rentHistory(String id) {
         history = History.RENT;
         rentHistoryTenantId = id;
         render();
     }
 
-    void openRentHistory(String property, String unit, String tenant) {
+    private void openRentHistory(String property, String unit, String tenant) {
+        historyOrigin = tab;
+        historyScroll = pageScroll.getScrollY();
         tab = 1;
         propertyId = property;
         unitId = unit;
         tenantId = tenant;
-        billId = "";
         editingTenant = false;
         returnToUnit = false;
         tenantDetailsExpanded = false;
@@ -328,13 +341,13 @@ public final class MainActivity extends SecureActivity {
 
     private void clearHistory() {
         history = History.NONE;
+        historyOrigin = -1;
         rentHistoryTenantId = "";
     }
 
     JSONObject property(JSONObject root) { return Ledger.require(root, "properties", propertyId); }
     JSONObject unit(JSONObject root) { return Ledger.require(property(root), "units", unitId); }
     JSONObject tenant(JSONObject root) { return Ledger.require(unit(root), "tenants", tenantId); }
-    JSONObject bill(JSONObject root) { return Ledger.require(unit(root), "bills", billId); }
 
     private void back() {
         if (editingTenant) {
@@ -344,8 +357,16 @@ public final class MainActivity extends SecureActivity {
                 returnToUnit = false;
             }
             hideKeyboard();
-        } else if (!billId.isEmpty()) billId = "";
-        else if (history != History.NONE) clearHistory();
+        } else if (historyOrigin >= 0) {
+            tab = historyOrigin;
+            propertyId = unitId = tenantId = "";
+            clearHistory();
+            render();
+            ScrollView scroll = pageScroll;
+            int position = historyScroll;
+            scroll.post(() -> scroll.scrollTo(0, position));
+            return;
+        } else if (history != History.NONE) clearHistory();
         else if (!tenantId.isEmpty()) tenantId = "";
         else if (!unitId.isEmpty()) unitId = "";
         else if (!propertyId.isEmpty()) propertyId = "";
@@ -369,7 +390,6 @@ public final class MainActivity extends SecureActivity {
                 if (propertyId.isEmpty()) rental.properties();
                 else if (unitId.isEmpty()) rental.property();
                 else if (editingTenant) rental.editTenant(tenantId.isEmpty() ? null : tenant(state));
-                else if (!billId.isEmpty()) rental.electricity.bill();
                 else if (history == History.ELECTRICITY) rental.electricity.history(unit(state));
                 else if (history == History.RENT) rental.rentHistory(Ledger.find(unit(state), "tenants", rentHistoryTenantId));
                 else if (tenantId.isEmpty()) rental.unit();
@@ -419,7 +439,6 @@ public final class MainActivity extends SecureActivity {
             }
             tenantId = "";
         }
-        if (Ledger.find(unit, "bills", billId) == null) billId = "";
     }
 
     private void frame() {
@@ -428,18 +447,17 @@ public final class MainActivity extends SecureActivity {
         root.setBackgroundColor(Ui.BG);
         ui.inset(root);
 
-        var toolbar = ui.horizontal();
-        toolbar.setPadding(ui.dp(20), ui.dp(9), ui.dp(20), ui.dp(10));
         if (!propertyId.isEmpty()) {
-            var previous = ui.button("‹", false, this::back);
-            previous.setContentDescription("Go back");
+            LinearLayout toolbar = ui.horizontal();
+            toolbar.setPadding(ui.dp(6), ui.dp(2), ui.dp(12), 0);
+            String parent = backLabel();
+            TextView previous = ui.button(parent, R.drawable.ic_back, Ui.GREEN, Color.TRANSPARENT, this::back);
+            previous.setMaxLines(1);
+            previous.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            previous.setContentDescription("Back to " + parent);
             toolbar.addView(previous);
-            var gap = new View(this);
-            toolbar.addView(gap, new LinearLayout.LayoutParams(ui.dp(10), 1));
+            root.addView(toolbar);
         }
-        TextView name = ui.text("Rentals", 21, Ui.INK, true);
-        ui.weight(toolbar, name);
-        root.addView(toolbar);
 
         ScrollView scroll = new ScrollView(this);
         pageScroll = scroll;
@@ -447,34 +465,51 @@ public final class MainActivity extends SecureActivity {
         scroll.setClipToPadding(false);
         scroll.setVerticalScrollBarEnabled(false);
         body = ui.vertical();
-        body.setPadding(ui.dp(20), ui.dp(10), ui.dp(20), ui.dp(20));
+        body.setPadding(ui.dp(18), ui.dp(propertyId.isEmpty() ? 18 : 5), ui.dp(18), ui.dp(24));
         scroll.addView(body, new ScrollView.LayoutParams(-1, -2));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
+        if (!editingTenant) {
+            ui.divider(root, Ui.LINE);
+            root.addView(navigation());
+        }
+        showPrivateContent(root);
+    }
+
+    private String backLabel() {
+        if (historyOrigin >= 0) return TABS[historyOrigin];
+        if (unitId.isEmpty()) return "Properties";
+        if (editingTenant || history != History.NONE || !tenantId.isEmpty()) return unit(state).optString("name");
+        return property(state).optString("name");
+    }
+
+    private LinearLayout navigation() {
         LinearLayout nav = ui.horizontal();
-        nav.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(8));
+        nav.setPadding(ui.dp(4), ui.dp(7), ui.dp(4), ui.dp(8));
         nav.setBackgroundColor(Ui.CARD);
         for (int i = 0; i < TABS.length; i++) {
-            final int index = i;
+            int index = i;
+            boolean selected = i == (historyOrigin >= 0 ? historyOrigin : tab);
             LinearLayout item = ui.vertical();
             item.setGravity(Gravity.CENTER);
             item.setMinimumHeight(ui.dp(54));
             item.setContentDescription(TABS[i]);
-            item.setSelected(i == tab);
-            TextView icon = ui.text(ICONS[i], 21, i == tab ? Ui.GREEN : Ui.MUTED, true);
-            TextView label = ui.text(TABS[i], 11, i == tab ? Ui.GREEN : Ui.MUTED, i == tab);
-            icon.setGravity(Gravity.CENTER);
-            label.setGravity(Gravity.CENTER);
-            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            item.addView(icon);
+            item.setSelected(selected);
+            View icon = ui.icon(ICONS[i], selected ? Ui.GREEN : Ui.MUTED, 22);
+            if (selected) {
+                activeTabIcon = icon;
+                ui.fill(icon, Ui.SOFT, 16, Color.TRANSPARENT);
+            }
+            item.addView(icon, new LinearLayout.LayoutParams(ui.dp(54), ui.dp(31)));
             ui.gap(item, 3);
+            TextView label = ui.text(TABS[i], 11, selected ? Ui.GREEN : Ui.MUTED, selected);
+            label.setGravity(Gravity.CENTER);
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             item.addView(label);
-            ui.click(item, i == tab ? Ui.SOFT : Ui.CARD, 14, Color.TRANSPARENT, () -> selectTab(index));
+            ui.click(item, Color.TRANSPARENT, 14, Color.TRANSPARENT, () -> selectTab(index));
             ui.weight(nav, item);
         }
-        if (!editingTenant) root.addView(nav);
-        showPrivateContent(root);
+        return nav;
     }
 
     private static final class TenantOutstanding {
@@ -508,7 +543,14 @@ public final class MainActivity extends SecureActivity {
     private void overview() {
         LocalDate today = Ledger.today();
         YearMonth month = YearMonth.from(today);
-        heading("Overview", month.format(MONTH));
+        LinearLayout title = ui.horizontal();
+        title.addView(ui.iconBadge(R.drawable.ic_property, Color.WHITE, Ui.GREEN));
+        ui.space(title, 10);
+        ui.weight(title, ui.text("Rentals", 25, Ui.INK, true));
+        String period = ui.compact() ? month.format(DateTimeFormatter.ofPattern("MMM uuuu", Locale.ENGLISH)) : month.format(MONTH);
+        title.addView(ui.text(period, 14, Ui.MUTED, true));
+        body.addView(title);
+        ui.gap(body, 18);
         List<Ledger.Charge> charges = Ledger.charges(state, today);
         long due = 0, monthly = 0, collected = 0;
         int unpaid = 0, units = 0, occupied = 0;
@@ -543,31 +585,23 @@ public final class MainActivity extends SecureActivity {
                 }
             }
         }
-        LinearLayout hero = ui.vertical();
-        hero.setPadding(ui.dp(20), ui.dp(19), ui.dp(20), ui.dp(19));
-        ui.fill(hero, Ui.GREEN, 23, Color.TRANSPARENT);
-        hero.addView(ui.text("Rent outstanding", 15, 0xffe3f2e5, true));
-        ui.gap(hero, 7);
-        hero.addView(ui.text(Ledger.money(due), 39, Color.WHITE, true));
-        ui.gap(hero, 6);
-        hero.addView(ui.text(unpaid == 1 ? "1 unpaid rent entry" : unpaid + " unpaid rent entries", 13, Ui.GOLD, false));
-        ui.gap(hero, 16);
-        var rentButton = ui.button("Open rent ledger", false, () -> selectTab(2));
-        ui.click(rentButton, Ui.GOLD, 13, Color.TRANSPARENT, () -> selectTab(2));
-        hero.addView(rentButton);
-        body.addView(hero);
-
-        ui.gap(body, 13);
-        LinearLayout stats = ui.horizontal();
-        ui.weight(stats, metric("Collected this month", Ledger.money(collected)));
-        View divider = new View(this);
-        stats.addView(divider, new LinearLayout.LayoutParams(ui.dp(10), 1));
-        ui.weight(stats, metric("Monthly rent", Ledger.money(monthly)));
-        body.addView(stats);
+        if (properties.isEmpty()) {
+            LinearLayout welcome = ui.vertical();
+            welcome.setPadding(ui.dp(20), ui.dp(20), ui.dp(20), ui.dp(20));
+            ui.backdrop(welcome, Ui.GREEN, Ui.FOREST);
+            welcome.addView(ui.text("Add your first property", 24, Color.WHITE, true));
+            ui.gap(welcome, 7);
+            welcome.addView(ui.text("Start with a name and address. Add rooms, shops and tenants inside.", 15, Ui.SOFT, false));
+            ui.gap(welcome, 18);
+            welcome.addView(ui.button("Add property", R.drawable.ic_add, Ui.FOREST, Ui.GOLD, () -> rental.editProperty(null)));
+            body.addView(welcome);
+        } else {
+            portfolio(due, unpaid, collected, monthly);
+        }
         if (!dueByTenant.isEmpty()) {
             List<TenantOutstanding> overdueTenants = new ArrayList<>(dueByTenant.values());
             overdueTenants.sort(Comparator.comparing(item -> item.oldestDue));
-            section("Outstanding rent", "Open ledger", () -> selectTab(2));
+            section("Rent due", "", null);
             for (TenantOutstanding item : overdueTenants) {
                 String unitName = item.unit.optString("name");
                 String propName = item.property.optString("name");
@@ -575,7 +609,7 @@ public final class MainActivity extends SecureActivity {
                 String place = unitName.equalsIgnoreCase(tenantName) ? propName : unitName + " · " + propName;
                 long days = ChronoUnit.DAYS.between(item.oldestDue, today);
                 String statusText = item.months > 1
-                        ? item.months + " months due · Oldest " + item.oldestMonth.format(MONTH)
+                        ? item.months + " months · From " + item.oldestMonth.format(DateTimeFormatter.ofPattern("MMM uuuu", Locale.ENGLISH))
                         : days == 0 ? "Due today"
                         : days + (days == 1 ? " day overdue" : " days overdue");
                 card(R.drawable.ic_rent, Ui.RED, 0xfff9e6e8, tenantName, place + "\n" + statusText,
@@ -584,13 +618,20 @@ public final class MainActivity extends SecureActivity {
                                 item.tenant.optString("id")));
             }
         }
+        if (!properties.isEmpty()) {
+            section("Properties", "View all", () -> selectTab(1));
+            for (JSONObject property : properties.subList(0, Math.min(3, properties.size()))) {
+                rental.propertyCard(property, false);
+            }
+            if (properties.size() > 1 && units > 0) info(occupied + " of " + units + " rentals occupied");
+        }
         if (state.optString(GoogleAccount.FIELD).isEmpty()) {
             ui.gap(body, 13);
             String signInError = googleAccount.lastError();
             card("Sign in with Google",
                     !signInError.isEmpty() ? signInError
-                            : properties.isEmpty() ? "Restore your records and sync seamlessly across devices."
-                            : "Sync properties, rent, bills and files seamlessly across devices.",
+                            : properties.isEmpty() ? "Restore your properties from Google Drive."
+                            : "Sync records and files across your devices.",
                     "›", () -> googleAccount.requireAccount(null));
         } else if (driveSync.hasConflict()) {
             ui.gap(body, 13);
@@ -604,52 +645,132 @@ public final class MainActivity extends SecureActivity {
                     "Tap to download and verify Rentals " + availableUpdate.version() + ".",
                     "›", () -> library.promptUpdate(availableUpdate));
         }
-        section("Properties", "View all", () -> selectTab(1));
-        if (properties.isEmpty()) {
-            empty("Add your first property", "Create a property to organise its rooms and shops.");
-            action("Add property", () -> rental.editProperty(null));
-        } else {
-            for (JSONObject property : properties.subList(0, Math.min(3, properties.size()))) {
-                String address = property.optString("address");
-                card(R.drawable.ic_property, property.optString("name"), address, "›",
-                        () -> property(property.optString("id")), "", null);
-            }
-            info(occupied + " of " + units + " rentals occupied");
-        }
     }
 
-    private LinearLayout metric(String label, String value) {
+    private void portfolio(long due, int unpaid, long collected, long monthly) {
+        LinearLayout hero = ui.vertical();
+        hero.setPadding(ui.dp(18), ui.dp(18), ui.dp(18), ui.dp(17));
+        ui.backdrop(hero, 0xff126454, Ui.FOREST);
+        LinearLayout top = ui.horizontal();
+        LinearLayout amounts = ui.vertical();
+        amounts.addView(ui.text("Outstanding rent", 14, Ui.SOFT, true));
+        ui.gap(amounts, 5);
+        amounts.addView(ui.text(Ledger.money(due), 34, Color.WHITE, true));
+        ui.gap(amounts, 6);
+        String status = unpaid == 0 ? "All caught up" : unpaid == 1 ? "1 payment due" : unpaid + " payments due";
+        amounts.addView(ui.text(status, 14, Ui.GOLD, true));
+        ui.weight(top, amounts);
+        if (getResources().getConfiguration().screenWidthDp >= 350 && Ledger.money(due).length() < 9
+                && getResources().getConfiguration().fontScale <= 1.2f) {
+            var skyline = new android.widget.ImageView(this);
+            skyline.setImageResource(R.drawable.portfolio);
+            skyline.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            top.addView(skyline, new LinearLayout.LayoutParams(ui.dp(112), ui.dp(85)));
+        }
+        hero.addView(top);
+        ui.gap(hero, 16);
+        ui.divider(hero, 0x44ffffff);
+        ui.gap(hero, 14);
+        LinearLayout stats = ui.horizontal();
+        stats.setGravity(Gravity.BOTTOM);
+        ui.weight(stats, metric(ui.compact() ? "Received" : "Received this month", collected));
+        ui.space(stats, 10);
+        ui.weight(stats, metric("Monthly rent", monthly));
+        hero.addView(stats);
+        body.addView(hero);
+        ui.gap(body, 12);
+        body.addView(ui.button("Open rent ledger", R.drawable.ic_rent, Ui.GREEN, Ui.SOFT, () -> selectTab(2)));
+    }
+
+    private LinearLayout metric(String label, long value) {
         LinearLayout tile = ui.vertical();
-        tile.setPadding(ui.dp(13), ui.dp(15), ui.dp(13), ui.dp(15));
-        ui.fill(tile, Ui.CARD, 15, Ui.LINE);
-        tile.addView(ui.text(label, 12, Ui.MUTED, false));
-        ui.gap(tile, 5);
-        tile.addView(ui.text(value, 20, Ui.INK, true));
+        tile.addView(ui.text(label, 13, Ui.SOFT, false));
+        ui.gap(tile, 4);
+        tile.addView(ui.text(Ledger.money(value), 20, Color.WHITE, true));
         return tile;
     }
 
     private void rent() {
-        heading("Rent ledger", "Monthly charges and recorded payments");
         LocalDate today = Ledger.today();
-        List<Ledger.Charge> charges = Ledger.charges(state, today);
-        int visible = 0;
-        for (Ledger.Charge charge : charges) {
-            if (charge.balance() <= 0 || charge.due().isAfter(today.plusDays(7))) continue;
-            if (visible++ == 0) section("Due and upcoming", "", null);
-            chargeCard(charge);
+        List<Ledger.Charge> charges = Ledger.ledgerEntries(state, today);
+        if (charges.isEmpty()) {
+            heading("Rent ledger", "");
+            empty("No rent entries yet", "Add a tenancy to start tracking rent.");
+            action("Open properties", () -> selectTab(1));
+            return;
         }
-        if (visible == 0) empty("No rent due soon", "Upcoming balances appear here seven days before the due date.");
-        section("Recent rent", "", null);
-        if (charges.isEmpty()) empty("No rent records yet", "Add a tenancy to start a monthly ledger.");
-        for (Ledger.Charge charge : charges.subList(0, Math.min(36, charges.size()))) chargeCard(charge);
+        if (rentFilter == null) {
+            rentFilter = charges.stream().anyMatch(c -> c.balance() > 0 && !c.due().isAfter(today))
+                    ? RentFilter.DUE : RentFilter.ALL;
+        }
+        heading("Rent ledger", "");
+        LinearLayout filters = ui.horizontal();
+        ui.fill(filters, Ui.CARD, 15, Ui.LINE);
+        filters.setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4));
+        for (RentFilter filter : RentFilter.values()) {
+            boolean selected = rentFilter == filter;
+            TextView button = ui.inlineButton(filter.label, selected ? Color.WHITE : Ui.MUTED,
+                    selected ? Ui.GREEN : Color.TRANSPARENT, () -> {
+                        if (rentFilter == filter) return;
+                        rentFilter = filter;
+                        render();
+                    });
+            button.setSelected(selected);
+            filters.addView(button, new LinearLayout.LayoutParams(0, -1, filter == RentFilter.UPCOMING ? 1.55f : 1f));
+        }
+        body.addView(filters);
+        ui.gap(body, 16);
+        charges.removeIf(charge -> switch (rentFilter) {
+            case DUE -> charge.balance() <= 0 || charge.due().isAfter(today);
+            case UPCOMING -> charge.balance() <= 0 || !charge.due().isAfter(today) || charge.due().isAfter(today.plusDays(30));
+            case PAID -> charge.balance() > 0 || charge.paid() == 0;
+            case ALL -> false;
+        });
+        if (rentFilter == RentFilter.UPCOMING) {
+            body.addView(ui.text("Due in the next 30 days", 14, Ui.MUTED, true));
+            ui.gap(body, 10);
+        }
+        if (charges.isEmpty()) {
+            empty(switch (rentFilter) {
+                case DUE -> "No outstanding rent";
+                case UPCOMING -> "No upcoming charges";
+                case PAID -> "No paid months yet";
+                case ALL -> "No entries yet";
+            }, "");
+            return;
+        }
+        if (rentFilter == RentFilter.DUE || rentFilter == RentFilter.UPCOMING) {
+            charges.sort(Comparator.comparing(Ledger.Charge::due));
+        }
+        showCharges(charges, today, 0);
     }
 
-    void chargeCard(Ledger.Charge charge) {
-        String status = charge.rent() == 0 ? "Rent unrecorded"
-                : charge.balance() == 0 ? "Paid" : "Due " + date(charge.due().toString());
-        String label = charge.month().format(MONTH) + " · " + charge.unit().optString("name");
-        card(label, charge.tenant().optString("name") + " · " + status,
-                Ledger.money(charge.balance() == 0 ? charge.paid() : charge.balance()), () -> rentDetails(charge));
+    private void showCharges(List<Ledger.Charge> charges, LocalDate today, int offset) {
+        int end = Math.min(charges.size(), offset + 36);
+        for (Ledger.Charge charge : charges.subList(offset, end)) {
+            String tenant = charge.tenant().optString("name");
+            String unit = charge.unit().optString("name");
+            String location = charge.property().optString("name");
+            if (!unit.equalsIgnoreCase(tenant)) location += " · " + unit;
+            boolean paid = charge.rent() > 0 && charge.balance() == 0;
+            boolean due = charge.balance() > 0 && !charge.due().isAfter(today);
+            int color = due ? Ui.RED : paid ? Ui.GREEN : Ui.BLUE;
+            int icon = paid ? R.drawable.ic_check : R.drawable.ic_clock;
+            String status = charge.rent() == 0 ? "Rent unrecorded" : paid ? "Paid"
+                    : charge.due().isBefore(today) ? "Overdue"
+                    : due ? "Due today" : "Due " + date(charge.due().toString());
+            String subtitle = location + "\n" + charge.month().format(MONTH) + " · " + status;
+            if (charge.paid() > 0 && !paid) subtitle += "\n" + Ledger.money(charge.paid()) + " received";
+            card(icon, color, due ? 0xfffce9e8 : paid ? Ui.SOFT : Ui.BLUE_SOFT, tenant, subtitle,
+                    Ledger.money(paid ? charge.paid() : charge.balance()), color, () -> rentDetails(charge));
+        }
+        if (end < charges.size()) {
+            TextView more = ui.button("Show more", false, () -> {
+                body.removeViewAt(body.getChildCount() - 1);
+                showCharges(charges, today, end);
+            });
+            body.addView(more);
+        }
     }
 
     void showCharge(Ledger.Charge charge) { rentDetails(charge); }
@@ -662,8 +783,13 @@ public final class MainActivity extends SecureActivity {
                 + "\nBalance " + Ledger.money(charge.balance()));
         AlertDialog.Builder builder = form.builder().setNegativeButton("Close", null);
         if (charge.balance() > 0) builder.setNeutralButton("Remind tenant", (d, w) -> remind(charge));
-        AlertDialog dialog = builder.setPositiveButton("Record payment", (d, w) -> recordPayment(charge.property(),
-                charge.unit(), charge.tenant(), charge.month(), charge.balance())).create();
+        if (charge.balance() > 0) builder.setPositiveButton("Record payment", (d, w) -> recordPayment(charge.property(),
+                charge.unit(), charge.tenant(), charge.month(), charge.balance()));
+        AlertDialog dialog = builder.create();
+        if (tab == 2) form.button("Rent history", () -> {
+            dialog.dismiss();
+            openRentHistory(charge.property().optString("id"), charge.unit().optString("id"), charge.tenant().optString("id"));
+        });
         for (JSONObject payment : Ledger.rows(charge.tenant(), "payments")) {
             for (JSONObject allocation : Ledger.allocations(payment)) {
                 if (!charge.month().toString().equals(allocation.optString("month"))) continue;
@@ -724,6 +850,7 @@ public final class MainActivity extends SecureActivity {
                 boolean active = options[i] == basis[0];
                 TextView button = basisButtons[i];
                 button.setTextColor(active ? Color.WHITE : Ui.GREEN);
+                button.setSelected(active);
                 int index = i;
                 ui.click(button, active ? Ui.GREEN : Ui.SOFT, 11, Color.TRANSPARENT, () -> {
                     basis[0] = options[index];
@@ -811,23 +938,43 @@ public final class MainActivity extends SecureActivity {
     }
 
     void heading(String title, String subtitle, String action, Runnable callback) {
-        LinearLayout row = ui.horizontal();
-        ui.weight(row, ui.text(title, 32, Ui.INK, true));
-        if (callback != null) row.addView(ui.button(action, false, callback));
-        body.addView(row);
-        if (!subtitle.isEmpty()) {
-            ui.gap(body, 5);
-            body.addView(ui.text(subtitle, 14, Ui.MUTED, false));
-        }
+        boolean electricity = history == History.ELECTRICITY;
+        TextView button = callback == null ? null : ui.button(action, action.startsWith("Edit")
+                ? R.drawable.ic_edit : R.drawable.ic_add, Color.WHITE, electricity ? Ui.BLUE : Ui.GREEN, callback);
+        titleRow(title, subtitle, 27, button);
         ui.gap(body, 16);
     }
 
-    void section(String title, String link, Runnable callback) {
-        ui.gap(body, 18);
+    private void titleRow(String title, String subtitle, int size, TextView action) {
+        TextView text = ui.text(title, size, Ui.INK, true);
+        LinearLayout copy = ui.vertical();
+        copy.addView(text);
+        if (!subtitle.isEmpty()) {
+            ui.gap(copy, 4);
+            copy.addView(ui.text(subtitle, 15, Ui.MUTED, false));
+        }
+        if (action == null) {
+            body.addView(copy);
+            return;
+        }
+        action.measure(0, 0);
+        int available = ui.dp(getResources().getConfiguration().screenWidthDp - 48) - action.getMeasuredWidth();
+        if (text.getPaint().measureText(title) > available && (size < 20 || available < ui.dp(160))) {
+            body.addView(copy);
+            ui.gap(body, 10);
+            body.addView(action);
+            return;
+        }
         LinearLayout row = ui.horizontal();
-        ui.weight(row, ui.text(title, 19, Ui.INK, true));
-        if (callback != null) row.addView(ui.button(link, false, callback));
+        ui.weight(row, copy);
+        ui.space(row, 10);
+        row.addView(action);
         body.addView(row);
+    }
+
+    void section(String title, String link, Runnable callback) {
+        ui.gap(body, 16);
+        titleRow(title, "", 19, callback == null ? null : ui.button(link, false, callback));
         ui.gap(body, 9);
     }
 
@@ -876,12 +1023,17 @@ public final class MainActivity extends SecureActivity {
         if (!right.isEmpty()) {
             TextView detail = ui.text(right, 14, accentColor, true);
             detail.setGravity(Gravity.END);
-            detail.setPadding(ui.dp(10), 0, 0, 0);
+            detail.setMaxWidth(ui.dp(getResources().getConfiguration().screenWidthDp * 0.38f));
+            ui.space(header, 8);
             header.addView(detail);
         }
         if (onHeaderEdit != null) {
-            header.addView(new View(this), new LinearLayout.LayoutParams(ui.dp(8), 1));
-            header.addView(ui.inlineButton("Edit", accentColor, headerTint, onHeaderEdit));
+            ui.space(header, 6);
+            View edit = ui.icon(R.drawable.ic_edit, accentColor, 19);
+            edit.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            edit.setContentDescription("Edit " + title);
+            ui.click(edit, headerTint, 14, Color.TRANSPARENT, onHeaderEdit);
+            header.addView(edit, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         }
         if (onCard != null) ui.click(header, Color.TRANSPARENT, 15, Color.TRANSPARENT, onCard);
         card.addView(header);
@@ -891,14 +1043,17 @@ public final class MainActivity extends SecureActivity {
             LinearLayout.LayoutParams lineParams = new LinearLayout.LayoutParams(-1, Math.max(1, ui.dp(0.8f)));
             lineParams.setMargins(ui.dp(14), 0, ui.dp(14), 0);
             card.addView(divider, lineParams);
-            LinearLayout bar = ui.horizontal();
-            bar.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(10));
-            for (int i = 0; i < actions.size(); i++) {
-                if (i > 0) bar.addView(new View(this), new LinearLayout.LayoutParams(ui.dp(6), 1));
-                CardAction item = actions.get(i);
-                ui.weight(bar, ui.inlineButton(item.label(), item.foreground(), item.background(), item.action()));
+            int columns = getResources().getConfiguration().fontScale > 1.3f || actions.size() == 4 ? 2 : 3;
+            for (int index = 0; index < actions.size(); index += columns) {
+                LinearLayout bar = ui.horizontal();
+                bar.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), index + columns >= actions.size() ? ui.dp(10) : 0);
+                for (int i = index; i < Math.min(index + columns, actions.size()); i++) {
+                    CardAction item = actions.get(i);
+                    TextView button = ui.inlineButton(item.label(), item.foreground(), item.background(), item.action());
+                    ui.equalTile(bar, button, 6);
+                }
+                card.addView(bar);
             }
-            card.addView(bar);
         }
         body.addView(card);
         ui.gap(body, 9);
@@ -910,7 +1065,7 @@ public final class MainActivity extends SecureActivity {
 
     void card(int icon, int iconColor, int iconBackground, String title, String subtitle, String right,
               int rightColor, Runnable callback) {
-        card(icon, iconColor, iconBackground, title, subtitle, right, rightColor, callback, "", null);
+        card(ui.compact() ? 0 : icon, iconColor, iconBackground, title, subtitle, right, rightColor, callback, "", null);
     }
 
     private void card(int icon, int iconColor, int iconBackground, String title, String subtitle, String right,
@@ -930,14 +1085,21 @@ public final class MainActivity extends SecureActivity {
             copy.addView(ui.text(subtitle, 13, Ui.MUTED, false));
         }
         ui.weight(row, copy);
-        if (!right.isEmpty()) {
-            TextView detail = ui.text(right, 13, rightColor, true);
+        if ("›".equals(right)) {
+            row.addView(ui.forward(Ui.MUTED));
+        } else if (!right.isEmpty()) {
+            TextView detail = ui.text(right, 15, rightColor, true);
+            detail.setMaxWidth(ui.dp(getResources().getConfiguration().screenWidthDp * .36f));
+            detail.setGravity(Gravity.END);
             detail.setPadding(ui.dp(10), 0, 0, 0);
             row.addView(detail);
         }
         if (callback == null) ui.fill(row, Ui.CARD, 15, Ui.LINE);
         else ui.click(row, Ui.CARD, 15, Ui.LINE, callback);
-        if (onAction != null) row.addView(ui.button(action, false, onAction));
+        if (onAction != null) {
+            ui.space(row, 6);
+            row.addView(ui.button(action, false, onAction));
+        }
         body.addView(row);
         ui.gap(body, 8);
     }
@@ -1014,13 +1176,21 @@ public final class MainActivity extends SecureActivity {
         void endGroup() { target = fields; }
 
         EditText field(String label, String initial, int input) {
-            label(label);
+            TextView caption = label(label);
             EditText field = new EditText(MainActivity.this);
             field.setSingleLine(input != NOTES);
             field.setInputType(input);
             field.setImeOptions(field.getImeOptions() | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             field.setText(initial);
-            field.setHint(label);
+            field.setTextColor(Ui.INK);
+            field.setMinHeight(ui.dp(50));
+            field.setPadding(ui.dp(13), ui.dp(10), ui.dp(13), ui.dp(10));
+            var border = new android.graphics.drawable.StateListDrawable();
+            border.addState(new int[]{android.R.attr.state_focused}, ui.shape(Ui.CARD, 12, Ui.GREEN));
+            border.addState(new int[]{}, ui.shape(Ui.CARD, 12, 0xffb7cbc3));
+            field.setBackground(border);
+            field.setId(View.generateViewId());
+            caption.setLabelFor(field.getId());
             field.setTextSize(16);
             field.setFreezesText(false);
             target.addView(field, new LinearLayout.LayoutParams(-1, -2));
@@ -1050,19 +1220,26 @@ public final class MainActivity extends SecureActivity {
         }
 
         Spinner choices(String label, String[] values, String current) {
-            label(label);
+            TextView caption = label(label);
             Spinner spinner = new Spinner(MainActivity.this);
             ArrayAdapter<String> adapter = new ArrayAdapter<>(MainActivity.this, android.R.layout.simple_spinner_dropdown_item, values);
             spinner.setAdapter(adapter);
             int selected = adapter.getPosition(current);
             if (selected >= 0) spinner.setSelection(selected);
-            spinner.setMinimumHeight(ui.dp(45));
+            spinner.setMinimumHeight(ui.dp(48));
+            spinner.setId(View.generateViewId());
+            caption.setLabelFor(spinner.getId());
             target.addView(spinner);
             ui.gap(target, 9);
             return spinner;
         }
 
-        void label(String label) { target.addView(ui.text(label, 13, Ui.MUTED, true)); }
+        TextView label(String label) {
+            TextView caption = ui.text(label, 14, Ui.MUTED, true);
+            caption.setPadding(0, ui.dp(4), 0, ui.dp(6));
+            target.addView(caption);
+            return caption;
+        }
 
         void add(View view) {
             ui.gap(target, 5);
@@ -1105,9 +1282,12 @@ public final class MainActivity extends SecureActivity {
             AlertDialog.Builder builder = builder().setNegativeButton("Cancel", null).setPositiveButton(save, null);
             if (delete != null) builder.setNeutralButton("Delete", (d, w) -> delete.run());
             AlertDialog dialog = builder.create();
-            dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-                if (submit(submit)) dialog.dismiss();
-            }));
+            dialog.setOnShowListener(ignored -> {
+                if (delete != null) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(Ui.RED);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+                    if (submit(submit)) dialog.dismiss();
+                });
+            });
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             showPrivateDialog(dialog);
         }

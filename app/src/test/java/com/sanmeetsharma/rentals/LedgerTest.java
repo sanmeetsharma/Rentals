@@ -10,6 +10,35 @@ import java.time.temporal.ChronoUnit;
 import static org.junit.Assert.*;
 
 public class LedgerTest {
+    @Test public void automaticAdvanceStartsWithLastMonthsRentIfItIsStillUpcoming() throws Exception {
+        JSONObject tenant = new JSONObject().put("start", "2026-11-01").put("dueDay", 10).put("cycle", "DUE");
+        Ledger.create(tenant, "rates").put("month", "2026-11").put("amount", 450_000);
+        LocalDate received = LocalDate.of(2027, 1, 2);
+        JSONObject receipt = Ledger.recordPayment(tenant, received, null, 450_000, "", received,
+                Ledger.PaymentBasis.ADVANCE);
+
+        assertEquals("2026-12", Ledger.allocations(receipt).get(0).getString("month"));
+        assertEquals(450_000, Ledger.outstanding(tenant, received));
+        assertEquals(0, Ledger.charge(null, null, tenant, YearMonth.of(2027, 1)).paid());
+    }
+
+    @Test public void ledgerListsEachCoveredMonthOnceEvenBeyondTheUpcomingWindow() throws Exception {
+        JSONObject state = new JSONObject();
+        JSONObject unit = Ledger.create(Ledger.create(state, "properties"), "units");
+        JSONObject tenant = Ledger.create(unit, "tenants").put("start", "2026-11-01").put("dueDay", 10);
+        Ledger.create(tenant, "rates").put("month", "2026-11").put("amount", 450_000);
+        LocalDate today = LocalDate.of(2026, 12, 20);
+        YearMonth march = YearMonth.of(2027, 3);
+        Ledger.recordPayment(tenant, today, march, 300_000, "", today, Ledger.PaymentBasis.ADVANCE);
+        Ledger.recordPayment(tenant, today, march, 150_000, "", today, Ledger.PaymentBasis.ADVANCE);
+        var entries = Ledger.ledgerEntries(state, today);
+        assertEquals(3, entries.size());
+        assertEquals(march, entries.get(0).month());
+        assertEquals(450_000, entries.get(0).paid());
+        assertEquals(YearMonth.of(2026, 12), entries.get(1).month());
+        assertEquals(YearMonth.of(2026, 11), entries.get(2).month());
+    }
+
     @Test public void showsNextMoveInOnTheRentalWithoutTreatingTheTenancyAsActive() throws Exception {
         JSONObject unit = new JSONObject();
         Ledger.create(unit, "tenants").put("start", "2026-10-01").put("end", "2026-11-30");

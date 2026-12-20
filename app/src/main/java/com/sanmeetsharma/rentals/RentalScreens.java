@@ -43,15 +43,20 @@ final class RentalScreens {
         app.heading("Properties", "", "Add property", () -> editProperty(null));
         List<JSONObject> properties = Ledger.rows(app.state, "properties");
         if (properties.isEmpty()) app.empty("No properties yet", "Add an address and create the rentals it contains.");
-        for (JSONObject property : properties) {
-            int count = Ledger.rows(property, "units").size();
-            String address = property.optString("address");
-            int floors = Ledger.rows(property, "floors").size();
-            String detail = (address.isEmpty() ? "" : address + "\n")
-                    + count + (count == 1 ? " rental" : " rentals") + " · " + floors + (floors == 1 ? " floor" : " floors");
-            app.card(R.drawable.ic_property, property.optString("name"), detail, "", () -> app.property(property.optString("id")),
-                    "Edit", () -> editProperty(property));
-        }
+        for (JSONObject property : properties) propertyCard(property, true);
+    }
+
+    void propertyCard(JSONObject property, boolean editable) {
+        List<JSONObject> units = Ledger.rows(property, "units");
+        LocalDate today = Ledger.today();
+        long occupied = units.stream().filter(unit -> Ledger.current(unit, today) != null).count();
+        int floors = Ledger.rows(property, "floors").size();
+        String occupancy = units.isEmpty() ? "No rentals yet" : occupied + " of " + units.size() + " occupied";
+        if (floors > 0) occupancy += " · " + floors + (floors == 1 ? " floor" : " floors");
+        String address = property.optString("address");
+        String detail = address.isEmpty() ? occupancy : address + "\n" + occupancy;
+        app.card(R.drawable.ic_property, property.optString("name"), detail, editable ? "" : "›",
+                () -> app.property(property.optString("id")), "Edit", editable ? () -> editProperty(property) : null);
     }
 
     void property() {
@@ -61,7 +66,7 @@ final class RentalScreens {
         app.section("Floors", "Add floor", () -> editFloor(null));
         List<JSONObject> units = Ledger.rows(property, "units");
         List<JSONObject> floors = Ledger.rows(property, "floors");
-        if (floors.isEmpty()) app.info("Add a floor to organise the rentals in this property.");
+        if (floors.isEmpty() && units.isEmpty()) app.info("Floors are optional. You can add a rental directly.");
         for (JSONObject floor : floors) {
             String id = floor.optString("id");
             app.section(floor.optString("name"), "Edit", () -> editFloor(floor));
@@ -209,6 +214,7 @@ final class RentalScreens {
                     () -> app.tenant(other.optString("id")), "", null);
         }
         app.info(unit.optString("notes"));
+        endTenancyAction(tenant, today);
     }
 
     private void addRental(JSONObject property, String floorId) {
@@ -256,7 +262,7 @@ final class RentalScreens {
         Runnable syncVisibility = () -> {
             boolean occupied = occupancy.getSelectedItemPosition() == 0;
             tenancyGroup.setVisibility(occupied ? View.VISIBLE : View.GONE);
-            rent.setHint(occupied ? "Monthly rent (₹)" : "Asking rent (₹), optional");
+            rent.setHint(occupied ? "" : "Optional asking rent");
             boolean multiRoom = "Multi-room".equals(types.getSelectedItem().toString());
             roomsGroup.setVisibility(multiRoom ? View.VISIBLE : View.GONE);
         };
@@ -405,6 +411,15 @@ final class RentalScreens {
         rentSummary(unit, tenant, today);
         tenantIdCard(tenant);
         entries(property, unit, tenant);
+        endTenancyAction(tenant, today);
+    }
+
+    private void endTenancyAction(JSONObject tenant, LocalDate today) {
+        if (tenant == null) return;
+        String end = tenant.optString("end");
+        if (!end.isEmpty() && !LocalDate.parse(end).isAfter(today)) return;
+        app.ui.gap(app.body, 24);
+        app.body.addView(app.ui.button("End tenancy", 0, Color.WHITE, Ui.RED, () -> endTenant(tenant)));
     }
 
     private void tenantDetails(JSONObject tenant, boolean onUnitPage) {
@@ -429,28 +444,19 @@ final class RentalScreens {
         LinearLayout details = app.ui.vertical();
         details.setPadding(app.ui.dp(15), app.ui.dp(6), app.ui.dp(15), app.ui.dp(14));
         String end = tenant.optString("end");
-        String description = "Occupation  " + display(tenant.optString("occupation"))
-                + "\nHousehold  " + household(tenant)
-                + "\nMove-in  " + date(tenant.optString("start"))
-                + "\nMove-out  " + (end.isEmpty() ? "Open-ended" : date(end))
-                + "\nRent due  Day " + tenant.optInt("dueDay", 1) + " each month · "
-                + Ledger.CollectionCycle.of(tenant).label;
-        if (!tenant.optString("notes").isEmpty()) description += "\n\n" + tenant.optString("notes");
-        details.addView(app.ui.text(description, 14, Ui.MUTED, false));
-        app.ui.gap(details, 10);
-        LinearLayout actions = app.ui.horizontal();
+        tenantField(details, "Occupation", display(tenant.optString("occupation")));
+        tenantField(details, "Household", household(tenant));
+        tenantField(details, "Move-in", date(tenant.optString("start")));
+        tenantField(details, "Move-out", end.isEmpty() ? "Open-ended" : date(end));
+        tenantField(details, "Rent due", "Day " + tenant.optInt("dueDay", 1) + " · " + Ledger.CollectionCycle.of(tenant).label);
+        if (!tenant.optString("notes").isEmpty()) tenantField(details, "Notes", tenant.optString("notes"));
+        app.ui.gap(details, 8);
         Runnable openEdit = onUnitPage ? () -> app.editTenantFromUnit(tenant.optString("id")) : app::editTenant;
-        app.ui.weight(actions, app.ui.button("Edit tenant", false, openEdit));
-        if (end.isEmpty() || LocalDate.parse(end).isAfter(today)) {
-            actions.addView(new View(app), new LinearLayout.LayoutParams(app.ui.dp(8), 1));
-            app.ui.weight(actions, app.ui.button("End tenancy", 0, Color.WHITE, Ui.RED, () -> endTenant(tenant)));
-        }
-        details.addView(actions);
+        details.addView(app.ui.button("Edit tenant", false, openEdit));
         panel.addView(details);
 
         Runnable display = () -> {
-            details.setVisibility(app.tenantDetailsExpanded ? View.VISIBLE : View.GONE);
-            arrow.setRotation(app.tenantDetailsExpanded ? 180 : 0);
+            app.ui.toggleDetails(app.body, details, arrow, app.tenantDetailsExpanded);
             header.setContentDescription(tenant.optString("name") + ", " + summaryLine + ", "
                     + (app.tenantDetailsExpanded ? "Collapse tenant details" : "Expand tenant details"));
         };
@@ -463,6 +469,17 @@ final class RentalScreens {
         app.ui.gap(app.body, 10);
     }
 
+    private void tenantField(LinearLayout details, String label, String value) {
+        LinearLayout row = app.ui.horizontal();
+        row.setGravity(Gravity.TOP);
+        row.setPadding(0, app.ui.dp(5), 0, app.ui.dp(5));
+        row.addView(app.ui.text(label, 14, Ui.MUTED, false), new LinearLayout.LayoutParams(0, -2, 2));
+        TextView text = app.ui.text(value, 14, Ui.INK, true);
+        text.setGravity(Gravity.END);
+        row.addView(text, new LinearLayout.LayoutParams(0, -2, 3));
+        details.addView(row);
+    }
+
     private void rentSummary(JSONObject unit, JSONObject tenant, LocalDate today) {
         JSONObject rate = tenant == null ? null : Ledger.rentRate(tenant, YearMonth.from(Ledger.dateWithinTenancy(tenant, today)));
         long amount = tenant == null ? unit.optLong("askingRent") : rate == null ? 0 : rate.optLong("amount");
@@ -472,7 +489,7 @@ final class RentalScreens {
                 : !end.isEmpty() && LocalDate.parse(end).isBefore(today) ? "Final rent" : "Current rent";
         LinearLayout summary = app.ui.vertical();
         summary.setPadding(app.ui.dp(16), app.ui.dp(15), app.ui.dp(16), app.ui.dp(15));
-        app.ui.backdrop(summary, 0xff245441, Ui.GREEN);
+        app.ui.backdrop(summary, Ui.GREEN, Ui.FOREST);
         summary.addView(app.ui.text(title, 14, Ui.SOFT, true));
         app.ui.gap(summary, 7);
         summary.addView(app.ui.text(amount > 0 ? Ledger.money(amount) + " / month" : "Rent unrecorded", 29, Color.WHITE, true));
@@ -480,13 +497,18 @@ final class RentalScreens {
         LinearLayout footer = app.ui.horizontal();
         String timing = recorded.isEmpty() ? "" : "Set " + date(recorded);
         if (rate != null) timing += (timing.isEmpty() ? "" : "\n") + "From " + monthLabel(rate.optString("month"));
-        if (timing.isEmpty()) {
+        if (app.ui.compact() && !timing.isEmpty()) {
+            summary.addView(app.ui.text(timing, 13, Ui.SOFT, false));
+            app.ui.gap(summary, 10);
+        } else if (timing.isEmpty() && !app.ui.compact()) {
             footer.addView(new View(app), new LinearLayout.LayoutParams(0, 1, 1));
-        } else {
+        } else if (!timing.isEmpty()) {
             app.ui.weight(footer, app.ui.text(timing, 12, Ui.SOFT, false));
         }
-        footer.addView(app.ui.button("Adjust rent", R.drawable.ic_edit, Ui.GREEN, Ui.SOFT,
-                tenant == null ? () -> editAskingRent(unit) : () -> changeRent(tenant, null)));
+        var adjust = app.ui.button("Adjust rent", R.drawable.ic_edit, Ui.GREEN, Ui.SOFT,
+                tenant == null ? () -> editAskingRent(unit) : () -> changeRent(tenant, null));
+        if (app.ui.compact()) app.ui.weight(footer, adjust);
+        else footer.addView(adjust);
         summary.addView(footer);
         app.body.addView(summary);
         app.ui.gap(app.body, 10);
@@ -510,39 +532,16 @@ final class RentalScreens {
         int count = Ledger.rows(tenant, "documents").size();
         String id = tenant.optString("id");
         Runnable open = () -> app.library().tenantIds(id);
-        LinearLayout card = app.ui.vertical();
-        card.setPadding(app.ui.dp(14), app.ui.dp(13), app.ui.dp(14), app.ui.dp(13));
-        app.ui.fill(card, Ui.CARD, 15, Ui.LINE);
-        LinearLayout header = app.ui.horizontal();
-        app.ui.click(header, Color.TRANSPARENT, 15, Color.TRANSPARENT, open);
-        var badge = app.ui.iconBadge(R.drawable.ic_id, Ui.GREEN, Ui.SOFT);
-        LinearLayout.LayoutParams badgeParams = (LinearLayout.LayoutParams) badge.getLayoutParams();
-        badgeParams.setMarginEnd(app.ui.dp(11));
-        header.addView(badge, badgeParams);
-        LinearLayout copy = app.ui.vertical();
-        copy.addView(app.ui.text("Tenant ID", 16, Ui.INK, true));
-        if (count > 0) {
-            app.ui.gap(copy, 4);
-            copy.addView(app.ui.text(count == 1 ? "1 file" : count + " files", 13, Ui.MUTED, false));
-        }
-        app.ui.weight(header, copy);
-        card.addView(header);
-        app.ui.gap(card, 11);
-        var viewButton = app.ui.button(count == 0 ? "Attach" : "View", false, open);
-        viewButton.setMinHeight(app.ui.dp(50));
-        viewButton.setTextSize(15);
-        card.addView(viewButton, new LinearLayout.LayoutParams(-1, -2));
-        app.body.addView(card);
-        app.ui.gap(app.body, 8);
+        String files = count == 0 ? "" : count == 1 ? "1 file" : count + " files";
+        app.card(R.drawable.ic_id, "Tenant ID", files, "", open, count == 0 ? "Attach" : "View", open);
     }
 
     private void entries(JSONObject property, JSONObject unit, JSONObject tenant) {
         LinearLayout row = app.ui.horizontal();
-        row.setGravity(Gravity.TOP);
         String rentSummary;
         int rentSummaryColor;
         if (tenant == null) {
-            rentSummary = Ledger.rows(unit, "tenants").isEmpty() ? "No tenant" : "Past tenancies";
+            rentSummary = Ledger.rows(unit, "tenants").isEmpty() ? "Add a tenant" : "Past tenancies";
             rentSummaryColor = Ui.MUTED;
         } else {
             LocalDate today = Ledger.today();
@@ -556,14 +555,14 @@ final class RentalScreens {
                 long advance = Ledger.advanceReceived(tenant, today);
                 if (nextDue != null && !YearMonth.from(nextDue.due()).isAfter(thisMonth)) {
                     boolean dueToday = today.equals(nextDue.due());
-                    rentSummary = (dueToday ? "Due today · " : "To be collected " + date(nextDue.due().toString()) + "\n")
+                    rentSummary = (dueToday ? "Due today · " : "Due " + date(nextDue.due().toString()) + "\n")
                             + Ledger.money(nextDue.balance());
                     rentSummaryColor = dueToday ? Ui.RED : Ui.MUTED;
                 } else if (advance > 0) {
                     rentSummary = "Advance " + Ledger.money(advance);
                     rentSummaryColor = Ui.MUTED;
                 } else if (nextDue != null) {
-                    rentSummary = "To be collected " + date(nextDue.due().toString()) + "\n" + Ledger.money(nextDue.balance());
+                    rentSummary = "Due " + date(nextDue.due().toString()) + "\n" + Ledger.money(nextDue.balance());
                     rentSummaryColor = Ui.MUTED;
                 } else {
                     rentSummary = "₹0 outstanding";
@@ -582,38 +581,34 @@ final class RentalScreens {
             int unrecorded = Electricity.unrecordedBills(unit);
             JSONObject latest = unit.optJSONObject("electricityStatus");
             if (unrecorded > 0) {
-                billSummary = unrecorded == 1 ? "1 bill unrecorded" : unrecorded + " bills unrecorded";
+                billSummary = unrecorded == 1 ? "1 amount missing" : unrecorded + " amounts missing";
             } else if (latest != null && "clear".equals(latest.optString("status"))
                     && unit.optString("consumer").equals(latest.optString("consumer"))) {
                 billSummary = "No outstanding amount";
             } else if (!Ledger.rows(unit, "bills").isEmpty()) {
                 billSummary = "All bills paid";
-            } else if (!unit.optString("consumer").isEmpty()) {
-                billSummary = "No bills saved";
             } else {
-                billSummary = "Add consumer ID";
+                billSummary = "No bills saved";
             }
         }
 
         LinearLayout rentTile = detailTile("Rent", rentSummary, rentSummaryColor, R.drawable.ic_rent, Ui.GREEN, Ui.SOFT,
-                () -> chooseRentTenant(unit, tenant, next -> app.rentHistory(next.optString("id")),
-                        () -> app.rentHistory("")));
+                () -> chooseRentTenant(unit, tenant, next -> app.rentHistory(next.optString("id")), app::editTenant));
         LinearLayout billTile = detailTile("Electricity bill", billSummary, billSummaryColor, R.drawable.ic_bolt,
                 Ui.BLUE, Ui.BLUE_SOFT, app::electricityHistory);
-        app.ui.weight(row, rentTile);
-        row.addView(new View(app), new LinearLayout.LayoutParams(app.ui.dp(10), 1));
-        app.ui.weight(row, billTile);
-        row.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int max = Math.max(rentTile.getHeight(), billTile.getHeight());
-            if (max > 0 && rentTile.getHeight() != billTile.getHeight()) {
-                row.post(() -> {
-                    rentTile.setMinimumHeight(max);
-                    billTile.setMinimumHeight(max);
-                });
-            }
-        });
+        app.ui.equalTile(row, rentTile, 10);
+        app.ui.equalTile(row, billTile, 10);
         app.ui.gap(app.body, 4);
         app.body.addView(row);
+        LinearLayout actions = app.ui.horizontal();
+        if (tenant != null) {
+            app.ui.equalTile(actions, app.ui.button("Add payment", R.drawable.ic_add, Color.WHITE, Ui.GREEN,
+                    () -> app.recordPayment(property, unit, tenant, null, 0)), 10);
+        }
+        app.ui.equalTile(actions, app.ui.button("Add bill", R.drawable.ic_add, Color.WHITE, Ui.BLUE,
+                () -> electricity.editBill(null)), 10);
+        app.ui.gap(app.body, 8);
+        app.body.addView(actions);
     }
 
     private LinearLayout detailTile(String label, String preview, int previewColor, int icon, int color, int tint,
@@ -706,101 +701,64 @@ final class RentalScreens {
             }
         }
         if (latest.isBefore(first)) latest = first;
+        if (Ledger.CollectionCycle.of(tenant) == Ledger.CollectionCycle.ADVANCE && latest.equals(thisMonth)
+                && (tenancyLast == null || tenancyLast.isAfter(thisMonth))) {
+            latest = thisMonth.plusMonths(1);
+        }
         Ledger.Charge currentCharge = Ledger.charge(property, unit, tenant, thisMonth);
-        List<String> advances = new ArrayList<>();
-        byMonth.entrySet().stream()
-                .filter(entry -> entry.getKey().isAfter(thisMonth))
-                .sorted(Map.Entry.comparingByKey())
-                .forEach(entry -> {
-                    long paid = entry.getValue().stream().mapToLong(MonthAllocation::amount).sum();
-                    if (paid > 0) advances.add(monthLabel(entry.getKey().toString()) + " received · " + Ledger.money(paid));
-                });
-
+        Ledger.Charge next = Ledger.nextUnpaid(property, unit, tenant, thisMonth.plusMonths(1));
+        boolean upcomingTenancy = first.isAfter(thisMonth);
+        boolean ended = tenancyLast != null && tenancyLast.isBefore(thisMonth);
         LinearLayout summary = app.ui.vertical();
-        summary.setPadding(app.ui.dp(16), app.ui.dp(14), app.ui.dp(16), app.ui.dp(14));
+        summary.setPadding(app.ui.dp(16), app.ui.dp(15), app.ui.dp(16), app.ui.dp(15));
         app.ui.fill(summary, Ui.SOFT, 17, Ui.GREEN_CARD_LINE);
-        if (currentCharge != null) {
-            summary.addView(app.ui.text(monthLabel(thisMonth.toString()), 13, Ui.MUTED, true));
-            app.ui.gap(summary, 4);
-            String statusText;
-            int statusColor;
-            if (currentCharge.rent() == 0) {
-                statusText = "Rent unrecorded";
-                statusColor = Ui.MUTED;
-            } else if (currentCharge.balance() == 0) {
-                statusText = "Rent received · " + Ledger.money(currentCharge.paid());
-                statusColor = Ui.GREEN;
-            } else if (today.isAfter(currentCharge.due())) {
-                long days = ChronoUnit.DAYS.between(currentCharge.due(), today);
-                statusText = "Outstanding for " + days + (days == 1 ? " day" : " days")
-                        + " · " + Ledger.money(currentCharge.balance());
-                statusColor = Ui.RED;
-            } else if (today.equals(currentCharge.due())) {
-                statusText = "Due today · " + Ledger.money(currentCharge.balance());
-                statusColor = Ui.RED;
+        if (outstanding > 0 && next != null) {
+            summary.addView(app.ui.text("Outstanding rent", 14, Ui.MUTED, true));
+            app.ui.gap(summary, 5);
+            summary.addView(app.ui.text(Ledger.money(outstanding), 27, Ui.RED, true));
+            long days = ChronoUnit.DAYS.between(next.due(), today);
+            String age = days == 0 ? "Due today" : days + (days == 1 ? " day overdue" : " days overdue");
+            app.ui.gap(summary, 5);
+            summary.addView(app.ui.text(monthLabel(next.month().toString()) + " · " + age, 14, Ui.INK, false));
+            app.ui.gap(summary, 12);
+            String collect = "Collect " + Ledger.money(next.balance());
+            if (next.month().equals(thisMonth)) {
+                summary.addView(app.ui.button("Mark rent received", true,
+                        () -> confirmMarkRentReceived(property, unit, tenant, next, today)));
             } else {
-                statusText = "To be collected " + date(currentCharge.due().toString()) + " · " + Ledger.money(currentCharge.balance());
-                statusColor = Ui.INK;
+                summary.addView(app.ui.button(collect, true,
+                        () -> app.recordPayment(property, unit, tenant, next.month(), next.balance())));
             }
-            summary.addView(app.ui.text(statusText, 21, statusColor, true));
-            if (currentCharge.rent() > 0 && currentCharge.balance() > 0) {
-                boolean currentDueOrOverdue = !today.isBefore(currentCharge.due());
+        } else if (upcomingTenancy || ended) {
+            String status = upcomingTenancy ? "Moves in " + date(tenant.optString("start"))
+                    : "Tenancy ended " + date(end);
+            summary.addView(app.ui.text(status, 18, Ui.INK, true));
+        } else if (currentCharge != null) {
+            summary.addView(app.ui.text(monthLabel(thisMonth.toString()), 14, Ui.MUTED, true));
+            app.ui.gap(summary, 5);
+            if (currentCharge.rent() == 0) {
+                summary.addView(app.ui.text("Rent unrecorded", 20, Ui.MUTED, true));
+            } else if (currentCharge.balance() == 0) {
+                summary.addView(app.ui.text(Ledger.money(currentCharge.paid()) + " received", 22, Ui.GREEN, true));
+                if (next != null) {
+                    app.ui.gap(summary, 6);
+                    summary.addView(app.ui.text("Next due " + date(next.due().toString()) + " · "
+                            + Ledger.money(next.balance()), 14, Ui.MUTED, false));
+                }
+            } else {
+                summary.addView(app.ui.text(Ledger.money(currentCharge.balance()) + " due "
+                        + date(currentCharge.due().toString()), 20, Ui.INK, true));
                 app.ui.gap(summary, 10);
-                summary.addView(app.ui.button("Mark rent received", 0, Color.WHITE,
-                        currentDueOrOverdue ? Ui.RED : Ui.GREEN,
+                summary.addView(app.ui.button("Mark rent received", true,
                         () -> confirmMarkRentReceived(property, unit, tenant, currentCharge, today)));
             }
-        } else if (first.isAfter(thisMonth)) {
-            summary.addView(app.ui.text(monthLabel(first.toString()), 13, Ui.MUTED, true));
-            app.ui.gap(summary, 4);
-            summary.addView(app.ui.text("Moves in " + date(tenant.optString("start")), 21, Ui.INK, true));
-        } else {
-            summary.addView(app.ui.text("Tenancy ended " + date(end), 13, Ui.MUTED, true));
-            app.ui.gap(summary, 4);
-            summary.addView(app.ui.text(outstanding > 0 ? Ledger.money(outstanding) + " outstanding" : "All rent settled",
-                    21, outstanding > 0 ? Ui.RED : Ui.GREEN, true));
         }
-
-        if (!advances.isEmpty() || advanceCredit > 0) {
-            app.ui.gap(summary, 10);
-            summary.addView(app.ui.text("Advance received", 12, Ui.MUTED, true));
-            for (String item : advances) {
-                app.ui.gap(summary, 3);
-                summary.addView(app.ui.text(item, 14, Ui.GREEN, true));
-            }
-            if (advanceCredit > 0) {
-                app.ui.gap(summary, 3);
-                summary.addView(app.ui.text(Ledger.money(advanceCredit) + " unallocated credit", 13, Ui.MUTED, false));
-            }
-        }
-
-        Ledger.Charge nextDue = Ledger.nextUnpaid(property, unit, tenant, thisMonth.plusMonths(1));
-        boolean currentCoveredByQuickMark = currentCharge != null
-                && currentCharge.rent() > 0
-                && currentCharge.balance() > 0
-                && nextDue != null
-                && nextDue.month().equals(thisMonth);
-        if (nextDue != null && !YearMonth.from(nextDue.due()).isAfter(thisMonth) && !currentCoveredByQuickMark) {
-            boolean dueOrOverdue = !today.isBefore(nextDue.due());
-            if (currentCharge == null || currentCharge.balance() == 0 || !nextDue.month().equals(thisMonth)) {
-                app.ui.gap(summary, 10);
-                String nextText;
-                if (today.isAfter(nextDue.due())) {
-                    long days = ChronoUnit.DAYS.between(nextDue.due(), today);
-                    nextText = monthLabel(nextDue.month().toString()) + " · Outstanding for " + days
-                            + (days == 1 ? " day" : " days") + " · " + Ledger.money(nextDue.balance());
-                } else if (today.equals(nextDue.due())) {
-                    nextText = monthLabel(nextDue.month().toString()) + " · Due today · "
-                            + Ledger.money(nextDue.balance());
-                } else {
-                    nextText = monthLabel(nextDue.month().toString()) + " · To be collected " + date(nextDue.due().toString())
-                            + " · " + Ledger.money(nextDue.balance());
-                }
-                summary.addView(app.ui.text(nextText, 14, dueOrOverdue ? Ui.RED : Ui.INK, true));
-            }
-            app.ui.gap(summary, 10);
-            summary.addView(app.ui.button("Collect rent", 0, Color.WHITE, dueOrOverdue ? Ui.RED : Ui.GREEN,
-                    () -> app.recordPayment(property, unit, tenant, nextDue.month(), nextDue.balance())));
+        long advance = Ledger.advanceReceived(tenant, today);
+        if (advance > 0 || advanceCredit > 0) {
+            app.ui.gap(summary, 13);
+            app.ui.divider(summary, Ui.GREEN_CARD_LINE);
+            if (advance > 0) tenantField(summary, "Advance received", Ledger.money(advance));
+            if (advanceCredit > 0) tenantField(summary, "Unallocated credit", Ledger.money(advanceCredit));
         }
         app.body.addView(summary);
 
@@ -852,15 +810,17 @@ final class RentalScreens {
                 }
             } else {
                 leftTitle = charge.rent() == 0 ? "Rent unrecorded"
-                        : charge.due().isAfter(today) ? "To be collected " + date(charge.due().toString())
+                        : charge.due().isAfter(today) ? "Due " + date(charge.due().toString())
                         : "Unpaid · Due " + date(charge.due().toString());
                 leftSubtitle = charge.rent() == 0 ? "No payment recorded" : Ledger.money(charge.balance()) + " due";
             }
 
             List<MainActivity.CardAction> actions = new ArrayList<>();
-            if (charge.balance() > 0 || covered.isEmpty()) {
-                actions.add(new MainActivity.CardAction("Pay", Ui.GREEN, Ui.SOFT,
-                        () -> app.recordPayment(property, unit, tenant, charge.month(), charge.balance())));
+            if (charge.balance() > 0) {
+                Runnable collect = charge.month().equals(thisMonth)
+                        ? () -> confirmMarkRentReceived(property, unit, tenant, charge, today)
+                        : () -> app.recordPayment(property, unit, tenant, charge.month(), charge.balance());
+                actions.add(new MainActivity.CardAction("Collect", Color.WHITE, Ui.GREEN, collect));
             }
             if (!covered.isEmpty()) {
                 actions.add(new MainActivity.CardAction("Edit", Ui.GREEN, Ui.SOFT, covered.size() == 1
@@ -903,7 +863,7 @@ final class RentalScreens {
         for (JSONObject allocation : Ledger.allocations(receipt)) {
             YearMonth month = YearMonth.parse(allocation.optString("month"));
             String kind = "";
-            if (!received.isEmpty()) {
+            if (!received.isEmpty() && basis == Ledger.PaymentBasis.LEGACY) {
                 YearMonth paymentMonth = YearMonth.from(LocalDate.parse(received));
                 if (month.isBefore(paymentMonth)) kind = " · Arrears";
                 if (month.isAfter(paymentMonth)) kind = " · Advance";
@@ -1139,8 +1099,8 @@ final class RentalScreens {
                                     JSONObject u = Ledger.require(p, "units", unitId);
                                     JSONObject t = Ledger.require(u, "tenants", tenantId);
                                     Ledger.Charge fresh = Ledger.charge(p, u, t, charge.month());
-                                    if (fresh == null || fresh.rent() <= 0 || fresh.balance() <= 0) {
-                                        throw new IllegalArgumentException(monthName + " has no unpaid rent");
+                                    if (fresh == null || fresh.balance() != amount) {
+                                        throw new IllegalArgumentException("The balance changed. Review " + monthName + " before recording payment.");
                                     }
                                     Ledger.PaymentBasis basis = fresh.due().isAfter(today)
                                             ? Ledger.PaymentBasis.ADVANCE

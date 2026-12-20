@@ -1,19 +1,21 @@
 # Rentals
 
-Rentals is a private Android app for managing properties, rooms, shops and tenancies. It runs on Android 9 or newer.
+Rentals helps you manage properties, rooms, shops and tenancies on Android 9 or newer.
 
 ## Install
 
-Download **Rentals.apk** from the [latest private release](https://github.com/sanmeetsharma/Rentals/releases/latest) while signed in to GitHub. Open the APK and confirm the Android installation. Install future versions over the existing app to retain the vault.
+Download **Rentals.apk** from the [latest release](https://github.com/sanmeetsharma/Rentals/releases/latest). You can download it without a GitHub account or token. Open the APK and confirm the Android installation. Install updates over the existing app to keep your records.
 
 ## Manage rentals
 
 - Tap date fields to open a calendar. Billing months, rent months, and rent changes use a month and year picker.
 - Open **Edit** on a saved record to change or delete it. Attachments have their own menu for renaming, replacing, or deleting a file. Deleting a floor moves its rentals to **Unassigned rentals**.
 - Add a property and its floors, then add a tenant or rental using one shared room/tenant name (or add a vacant room/shop first and fill in a tenancy later). Existing rentals appear under **Unassigned rentals** until you move them using **Edit**. Property files are available from **Edit → Manage property files**. **Overview** lists each tenant with currently overdue rent.
-- Open a rental to see who lives there or when its next tenant moves in. Tap the tenant’s name and phone number to expand or collapse details, edit the tenancy, or end it directly on the rental page. Use the green **Rent** and blue **Electricity bill** cards to preview balances and open full rent or bill history.
+- **Overview** shows outstanding rent, payments received this month and monthly rent. Tap a tenant with rent due to open their history. Back returns to the same place on Overview.
+- Open a rental to see who lives there or when its next tenant moves in. Tap the tenant’s name and phone number to expand or collapse details and edit the tenancy. **End tenancy** is at the bottom. Tap the green **Rent** or blue **Electricity bill** card to open its history, or choose **Add payment** or **Add bill** directly below.
 - Tenancies store the tenant’s name, phone, occupation, household size, tenancy dates, notes, monthly rent, due day and rent collection cycle (**Due basis** collects a month’s rent on the due day of the following month after living it; **Advance** collects on the due day of the preceding month). Attach an agreed ID document such as a masked Aadhaar copy with the QR code covered. Ending a tenancy preserves its payments, rent changes and documents.
-- Use **Add payment**, **Collect rent**, or **Mark rent received** (with two-step confirmation for unpaid current-month rent) in **Rent history** or the **Rent** tab. Enter the payment date, choose **Due basis** or **Advance**, and leave the rent month blank to apply automatically or select a specific month. Rent history summarizes the current month’s rent status, any advances received, and any due or upcoming **Collect rent** action (highlighting overdue days), followed by each month’s payment date alongside the rent month it covers.
+- In the **Rent** tab, switch between **Due**, **Upcoming** (next 30 days), **Paid** and **All**. Tap a month to view payments, collect a balance or open the tenant’s history.
+- Use **Add payment** to choose a payment date and **Due basis** or **Advance**. Leave the rent month blank for automatic allocation or select a specific month. Rent history shows the oldest outstanding charge first in the summary and pairs each payment date with the month it covers below.
 - Save the rental’s 12-digit HPSEBL consumer ID. Rentals checks the [official bill viewer](https://app.hpseb.in/BillViewApp/) on opening and when you tap **Refresh**, showing responses such as **No outstanding amount** while keeping saved bills intact. Each saved bill provides inline **Pay**, **Proof**, and **Show bill** actions, and the [HPSEBL history portal](https://cportal.amihpseb.co.in/Forms/Pages/ConsumerLogin) stays accessible for older bills.
 - Rent is calculated per calendar month. Start and end months use the full monthly rate. The due date is limited to the days within the tenancy and the month. Rent changes take effect in the selected month. A month with recorded payments keeps its existing rent amount.
 
@@ -31,7 +33,7 @@ To enable Google sign-in and Drive sync for a signed build, enable **Google Driv
 
 ## App updates
 
-When you open Rentals, it automatically checks the public `sanmeetsharma/Rentals` GitHub releases without any token and notifies you as soon as a newer version is available. Rentals verifies the release asset SHA-256 checksum, package ID, signing certificate and Android version code before handing installation over to Android.
+Rentals automatically checks the public `sanmeetsharma/Rentals` GitHub releases on launch. You can also use **Settings → App updates → Check now**. Rentals verifies the release asset SHA-256 checksum, package ID, signing certificate and Android version code before handing installation over to Android.
 
 ## Publish a release
 
